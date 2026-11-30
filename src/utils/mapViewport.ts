@@ -120,19 +120,16 @@ export function getVisibleInsets(options: VisibleMapInsetsOptions = {}): Visible
   }
 
   let detailsWidth = 0;
-  const detailsWillBeOpen = options.willOpenStage2 ?? options.willOpenDetails;
-  if (detailsWillBeOpen || options.isDetailsOpen) {
-    const detailsEl = document.querySelector('aside [class*="390px"]') as HTMLElement | null;
-    const measured = detailsEl ? detailsEl.getBoundingClientRect().width : 0;
-    detailsWidth = (measured > 0 ? measured : 390) + 12;
-  } else if (detailsWillBeOpen === undefined && options.isDetailsOpen === undefined) {
-    const detailsEl = document.querySelector('aside [class*="390px"]') as HTMLElement | null;
-    if (detailsEl) {
-      const rect = detailsEl.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        detailsWidth = rect.width + 12;
-      }
-    }
+  const stage2El = document.querySelector('aside [class*="390px"]') as HTMLElement | null;
+  const stage2Rect = stage2El ? stage2El.getBoundingClientRect() : null;
+  const measuredStage2Width =
+    stage2Rect && stage2Rect.width > 0 && stage2Rect.height > 0 ? stage2Rect.width : 0;
+  const stage2WillOpen = Boolean(options.willOpenStage2 ?? options.willOpenDetails);
+
+  if (measuredStage2Width > 0) {
+    detailsWidth = measuredStage2Width + 12;
+  } else if (stage2WillOpen || options.isDetailsOpen) {
+    detailsWidth = 390 + 12;
   }
 
   // 2. Right: Map controls column + optional floating layers panel
