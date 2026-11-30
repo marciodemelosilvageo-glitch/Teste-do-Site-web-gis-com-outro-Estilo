@@ -19,7 +19,7 @@ import { union } from '@turf/union';
 import { featureCollection } from '@turf/helpers';
 import { DataSource, SelectedFeature, ContextMenuState, SavedStylePreset } from '../types';
 import { dataSources, situationMap, typeMap, propertyNames, getLayerColor, DEFAULT_ACTIVE_LAYERS } from '../data';
-import { getIdentifier, getTranslatedValue, getFeatureCenter, patchMeasureControl, haversineDistanceMeters, formatDistance, calculateGeodesicAreaMeters, formatArea, toTitleCase, exportSelectionToCSV, exportSelectionToKML, downloadFile, sanitizeFilename, setLastKnownUserPosition, escapeHtml, getVisibleMapInsets, centerMapPointWithInsets } from '../utils';
+import { getIdentifier, getTranslatedValue, getFeatureCenter, patchMeasureControl, haversineDistanceMeters, formatDistance, calculateGeodesicAreaMeters, formatArea, toTitleCase, exportSelectionToCSV, exportSelectionToKML, downloadFile, sanitizeFilename, setLastKnownUserPosition, escapeHtml, focusLatLng, fitBoundsInVisibleArea } from '../utils';
 import { createCategoryPinIcon, detectCategoryFromData, getCategoryConfig } from '../categories';
 import { MOBILE_Z_INDEX } from '../constants/mobileZIndex';
 import { MapLoadingIndicator } from './MapLoadingIndicator';
@@ -3446,20 +3446,30 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
         const isMob = isMobileRef.current;
         if (typeof (layer as any).getBounds === 'function' && (layer as any).getBounds().isValid()) {
           const bounds = (layer as any).getBounds();
-          const insets = !isMob ? getVisibleMapInsets() : null;
-          mapRef.current.fitBounds(bounds, {
-            paddingTopLeft: isMob ? L.point(20, 60) : L.point(insets!.left + 40, insets!.top + 40),
-            paddingBottomRight: isMob ? L.point(20, 260) : L.point(insets!.right + 40, insets!.bottom + 40),
-            maxZoom: 15,
-            animate: true,
-            duration: 0.3
-          });
+          if (isMob) {
+            mapRef.current.fitBounds(bounds, {
+              paddingTopLeft: L.point(20, 60),
+              paddingBottomRight: L.point(20, 260),
+              maxZoom: 15,
+              animate: true,
+              duration: 0.3
+            });
+          } else {
+            fitBoundsInVisibleArea(mapRef.current, bounds, {
+              isDetailsOpen: isDetailsTabOpenRef.current,
+              maxZoom: 15,
+              animate: true,
+              duration: 0.3
+            });
+          }
         } else if (typeof (layer as any).getLatLng === 'function') {
           const ll = (layer as any).getLatLng();
           if (isMob) {
             mapRef.current.setView(ll, 14);
           } else {
-            centerMapPointWithInsets(mapRef.current, ll.lat, ll.lng, 14, getVisibleMapInsets());
+            focusLatLng(mapRef.current, ll, 14, {
+              isDetailsOpen: isDetailsTabOpenRef.current,
+            });
           }
         }
       },
@@ -4105,15 +4115,23 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
 
       activateLayer(source.name);
 
+      const fitTargetBounds = (targetBounds: L.LatLngBounds) => {
+        if (isMobileRef.current) {
+          map.fitBounds(targetBounds);
+        } else {
+          fitBoundsInVisibleArea(map, targetBounds);
+        }
+      };
+
       if ((layer as any).allMarkers && Array.isArray((layer as any).allMarkers)) {
         const pts: L.LatLng[] = (layer as any).allMarkers.map((m: any) => m.getLatLng());
         if (pts.length > 0) {
-          map.fitBounds(L.latLngBounds(pts).pad(0.05));
+          fitTargetBounds(L.latLngBounds(pts).pad(0.05));
         }
       } else if (typeof (layer as any).getBounds === 'function') {
         const bounds = (layer as any).getBounds();
         if (bounds.isValid()) {
-          map.fitBounds(bounds.pad(0.05));
+          fitTargetBounds(bounds.pad(0.05));
         }
       } else {
         const pts: L.LatLng[] = [];
@@ -4123,7 +4141,7 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
           }
         });
         if (pts.length > 0) {
-          map.fitBounds(L.latLngBounds(pts).pad(0.05));
+          fitTargetBounds(L.latLngBounds(pts).pad(0.05));
         }
       }
       showToast(`Enquadrando mapa em: ${source.name}`);

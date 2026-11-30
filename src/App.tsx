@@ -29,7 +29,7 @@ import { useIsMobile } from './hooks/useIsMobile';
 import { MobileShell } from './components/mobile/MobileShell';
 import { SelectedFeature, GroupedSearchResults, SearchResultItem } from './types';
 import { dataSources, PRIORITY_KEYS, propertyNames, DEFAULT_ACTIVE_LAYERS } from './data';
-import { normalizeString, levenshteinDistance, getIdentifier, getTranslatedValue, haversineDistanceMeters, toTitleCase, getUserPosition, getVisibleMapInsets, centerMapPointWithInsets } from './utils';
+import { normalizeString, levenshteinDistance, getIdentifier, getTranslatedValue, haversineDistanceMeters, toTitleCase, getUserPosition, focusLatLng, fitBoundsInVisibleArea } from './utils';
 import { buscarEnderecosPorPoligono, buscarEnderecosPorLocalidade, buscarEnderecosPorEspecie, buscarEnderecosPorCategoria, buscarEnderecosPorCategoriaEmRaio, buscarEnderecosPorCategoriaEmPoligonos, CATEGORY_CONFIGS, buscarEnderecosPorRaio, listarMunicipios } from './duckdb';
 import { RecentSearchItem, detectCategoryFromData } from './categories';
 import { FeatureAccessProvider, useFeatureAccess } from './context/FeatureAccessContext';
@@ -2767,21 +2767,15 @@ export default function App() {
           if (isMobile) {
             mapInstance.setView([searchLat, searchLng], zoom);
           } else {
-            centerMapPointWithInsets(
-              mapInstance,
-              searchLat,
-              searchLng,
-              zoom,
-              getVisibleMapInsets({
-                willOpenDetails: can('tool:feature_specs'),
-                isDetailsOpen: !!sidebarTab,
-                isSidebarCollapsed,
-                isCnefeOpen: isCnefeBottomBarOpen && (isMaster || can('tool:cnefe_search') || can('tool:advanced_search')),
-                isCnefeExpanded: isCnefeBottomBarExpanded && can('tool:advanced_search'),
-                isCnefeMaximized: isCnefeBottomBarMaximized,
-                isPrintMode,
-              })
-            );
+            focusLatLng(mapInstance, [searchLat, searchLng], zoom, {
+              willOpenStage2: can('tool:feature_specs'),
+              isDetailsOpen: !!sidebarTab,
+              isSidebarCollapsed,
+              isCnefeOpen: isCnefeBottomBarOpen && (isMaster || can('tool:cnefe_search') || can('tool:advanced_search')),
+              isCnefeExpanded: isCnefeBottomBarExpanded && can('tool:advanced_search'),
+              isCnefeMaximized: isCnefeBottomBarMaximized,
+              isPrintMode,
+            });
           }
         }
 
@@ -2846,21 +2840,15 @@ export default function App() {
       if (isMobile) {
         mapInstance.setView([lat, lng], 14);
       } else {
-        centerMapPointWithInsets(
-          mapInstance,
-          lat,
-          lng,
-          14,
-          getVisibleMapInsets({
-            willOpenDetails: can('tool:feature_specs'),
-            isDetailsOpen: !!sidebarTab,
-            isSidebarCollapsed,
-            isCnefeOpen: isCnefeBottomBarOpen && (isMaster || can('tool:cnefe_search') || can('tool:advanced_search')),
-            isCnefeExpanded: isCnefeBottomBarExpanded && can('tool:advanced_search'),
-            isCnefeMaximized: isCnefeBottomBarMaximized,
-            isPrintMode,
-          })
-        );
+        focusLatLng(mapInstance, [lat, lng], 14, {
+          willOpenStage2: can('tool:feature_specs'),
+          isDetailsOpen: !!sidebarTab,
+          isSidebarCollapsed,
+          isCnefeOpen: isCnefeBottomBarOpen && (isMaster || can('tool:cnefe_search') || can('tool:advanced_search')),
+          isCnefeExpanded: isCnefeBottomBarExpanded && can('tool:advanced_search'),
+          isCnefeMaximized: isCnefeBottomBarMaximized,
+          isPrintMode,
+        });
       }
       
       const featureId = 'coord-search';
@@ -3199,21 +3187,15 @@ export default function App() {
         setSidebarTab('details');
       }
       if (mapInstance) {
-        centerMapPointWithInsets(
-          mapInstance,
-          lat,
-          lng,
-          17,
-          getVisibleMapInsets({
-            willOpenDetails,
-            isDetailsOpen: !!sidebarTab,
-            isSidebarCollapsed,
-            isCnefeOpen: isCnefeBottomBarOpen && (isMaster || can('tool:cnefe_search') || can('tool:advanced_search')),
-            isCnefeExpanded: isCnefeBottomBarExpanded && can('tool:advanced_search'),
-            isCnefeMaximized: isCnefeBottomBarMaximized,
-            isPrintMode,
-          })
-        );
+        focusLatLng(mapInstance, [lat, lng], 17, {
+          willOpenStage2: willOpenDetails,
+          isDetailsOpen: !!sidebarTab,
+          isSidebarCollapsed,
+          isCnefeOpen: isCnefeBottomBarOpen && (isMaster || can('tool:cnefe_search') || can('tool:advanced_search')),
+          isCnefeExpanded: isCnefeBottomBarExpanded && can('tool:advanced_search'),
+          isCnefeMaximized: isCnefeBottomBarMaximized,
+          isPrintMode,
+        });
       }
     }
     
@@ -3262,22 +3244,19 @@ export default function App() {
           mapInstance.fitBounds(bounds, { padding: [50, 50] });
         }
       } else {
-        const insets = getVisibleMapInsets({
+        const viewportOpts = {
           isDetailsOpen: !!sidebarTab,
           isSidebarCollapsed,
           isCnefeOpen: isCnefeBottomBarOpen && (isMaster || can('tool:cnefe_search') || can('tool:advanced_search')),
           isCnefeExpanded: isCnefeBottomBarExpanded && can('tool:advanced_search'),
           isCnefeMaximized: isCnefeBottomBarMaximized,
           isPrintMode,
-        });
+        };
         if (validCoords.length === 1) {
-          centerMapPointWithInsets(mapInstance, validCoords[0].lat, validCoords[0].lng, 17, insets);
+          focusLatLng(mapInstance, [validCoords[0].lat, validCoords[0].lng], 17, viewportOpts);
         } else {
           const bounds = L.latLngBounds(validCoords.map(c => [c.lat, c.lng]));
-          mapInstance.fitBounds(bounds, {
-            paddingTopLeft: L.point(insets.left + 40, insets.top + 40),
-            paddingBottomRight: L.point(insets.right + 40, insets.bottom + 40),
-          });
+          fitBoundsInVisibleArea(mapInstance, bounds, viewportOpts);
         }
       }
     }
