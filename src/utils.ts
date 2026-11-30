@@ -1,5 +1,6 @@
 import L from 'leaflet';
 import { situationMap, typeMap, propertyNames, PRIORITY_KEYS, CODE_KEYS } from './data';
+import { inferColumnTypes, coerceAttributeValue, InferredColumnType } from './attributeTypes';
 
 import { escapeSqlLiteral, escapeSqlLikePattern } from './utils/sql';
 import { normalizeString, normalizeSearchText, parseAddressForSort, haversineDistanceMeters, formatDistance } from './utils/geodesic';
@@ -424,23 +425,47 @@ const polygonToKml = (coords: any[][]): string => {
   return kml;
 };
 
+interface KmlSchemaContext {
+  schemaId: string;
+  colTypes: Map<string, InferredColumnType>;
+}
+
 // Converter feição GeoJSON para Placemark KML
-export const featureToKMLPlacemark = (feature: any): string => {
+export const featureToKMLPlacemark = (feature: any, schemaContext?: KmlSchemaContext): string => {
   if (!feature) return '';
   const props = feature.properties || {};
   const geom = feature.geometry || {};
   const name = getIdentifier(props);
 
   let xml = `    <Placemark>\n      <name>${escapeXml(String(name))}</name>\n      <ExtendedData>\n`;
-  for (const key in props) {
-    const low = key.toLowerCase();
-    if (low === 'fid' || low === 'id' || low === 'geom' || low === '_details') continue;
-    let v = props[key];
-    if (key === 'CD_SIT' || key === 'CD_TIPO') {
-      v = getTranslatedValue(key, v);
+  if (schemaContext) {
+    xml += `        <SchemaData schemaUrl="#${escapeXml(schemaContext.schemaId)}">\n`;
+    for (const key in props) {
+      const low = key.toLowerCase();
+      if (low === 'fid' || low === 'id' || low === 'geom' || low === '_details') continue;
+      let v = props[key];
+      if (key === 'CD_SIT' || key === 'CD_TIPO') {
+        v = getTranslatedValue(key, v);
+      }
+      if (v === null || v === undefined || v === '') continue;
+      const typeInfo = schemaContext.colTypes.get(key);
+      const coerced = coerceAttributeValue(v, typeInfo);
+      if (coerced === null) continue;
+      const display = propertyNames[key] || key;
+      xml += `          <SimpleData name="${escapeXml(String(display))}">${escapeXml(String(coerced))}</SimpleData>\n`;
     }
-    const display = propertyNames[key] || key;
-    xml += `        <Data name="${escapeXml(String(display))}"><value>${escapeXml(String(v))}</value></Data>\n`;
+    xml += '        </SchemaData>\n';
+  } else {
+    for (const key in props) {
+      const low = key.toLowerCase();
+      if (low === 'fid' || low === 'id' || low === 'geom' || low === '_details') continue;
+      let v = props[key];
+      if (key === 'CD_SIT' || key === 'CD_TIPO') {
+        v = getTranslatedValue(key, v);
+      }
+      const display = propertyNames[key] || key;
+      xml += `        <Data name="${escapeXml(String(display))}"><value>${escapeXml(String(v))}</value></Data>\n`;
+    }
   }
   xml += '      </ExtendedData>\n';
 
@@ -474,19 +499,57 @@ export const featureToKMLPlacemark = (feature: any): string => {
   return xml;
 };
 
+export const buildKmlDocument = (rawFeatures: any[]): string => {
+  const normalizedFeatures: any[] = [];
+  rawFeatures.forEach(layer => {
+    const feat = layer?.feature || (typeof layer?.toGeoJSON === 'function' ? layer.toGeoJSON() : (layer?.geometry ? layer : null));
+    if (feat) {
+      normalizedFeatures.push(feat);
+    }
+  });
+
+  const colTypes = inferColumnTypes(normalizedFeatures);
+  const schemaFields = new Map<string, 'int' | 'double' | 'string'>();
+
+  normalizedFeatures.forEach(feat => {
+    const props = feat.properties || {};
+    for (const key in props) {
+      const low = key.toLowerCase();
+      if (low === 'fid' || low === 'id' || low === 'geom' || low === '_details') continue;
+      const display = String(propertyNames[key] || key);
+      if (!schemaFields.has(display)) {
+        const info = colTypes.get(key);
+        const kmlType: 'int' | 'double' | 'string' =
+          info?.kind === 'integer' ? 'int' : info?.kind === 'real' ? 'double' : 'string';
+        schemaFields.set(display, kmlType);
+      }
+    }
+  });
+
+  let schemaXml = '';
+  if (schemaFields.size > 0) {
+    schemaXml = '    <Schema name="layer_schema" id="layer_schema">\n';
+    schemaFields.forEach((kmlType, fieldName) => {
+      schemaXml += `      <SimpleField type="${kmlType}" name="${escapeXml(fieldName)}"/>\n`;
+    });
+    schemaXml += '    </Schema>\n';
+  }
+
+  const schemaContext: KmlSchemaContext = { schemaId: 'layer_schema', colTypes };
+  let placemarks = '';
+  normalizedFeatures.forEach(feat => {
+    placemarks += featureToKMLPlacemark(feat, schemaContext) + '\n';
+  });
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">\n  <Document>\n${schemaXml}${placemarks}  </Document>\n</kml>`;
+};
+
 // Exportar feições selecionadas para formato KML do Google Earth
 export const exportSelectionToKML = (filename: string, features: any[]): void => {
   if (!features || features.length === 0) {
     return;
   }
-  let placemarks = '';
-  features.forEach(layer => {
-    if (layer?.feature) {
-      placemarks += featureToKMLPlacemark(layer.feature) + '\n';
-    }
-  });
-
-  const fullKML = `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">\n  <Document>\n${placemarks}  </Document>\n</kml>`;
+  const fullKML = buildKmlDocument(features);
   downloadFile(filename, fullKML, 'application/vnd.google-earth.kml+xml');
 };
 

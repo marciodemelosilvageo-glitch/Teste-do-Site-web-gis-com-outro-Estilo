@@ -1,6 +1,7 @@
 import initSqlJs from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import { downloadFile, sanitizeFilename } from './utils';
+import { inferColumnTypes, coerceAttributeValue, InferredColumnType } from './attributeTypes';
 
 let sqlInstancePromise: Promise<any> | null = null;
 
@@ -292,8 +293,10 @@ export async function exportToGeoPackage(
 
   // 6. Extrair e sanitizar colunas de atributos
   const safeTableName = sanitizeFilename(layerName).replace(/[^a-zA-Z0-9_]/g, '_') || 'feicoes';
+  const inferredTypes = inferColumnTypes(features);
   const attrKeyMap = new Map<string, string>(); // originalKey -> safeSqlKey
-  const attrColTypes = new Map<string, string>(); // safeSqlKey -> 'INTEGER' | 'REAL' | 'TEXT'
+  const attrColTypes = new Map<string, 'INTEGER' | 'REAL' | 'TEXT'>(); // safeSqlKey -> SQLite type
+  const attrOrigTypeMap = new Map<string, InferredColumnType>(); // originalKey -> InferredColumnType
 
   features.forEach((f: any) => {
     const props = f.properties || {};
@@ -305,7 +308,10 @@ export async function exportToGeoPackage(
         if (/^[0-9]/.test(safeCol)) safeCol = `col_${safeCol}`;
         if (safeCol.toLowerCase() === 'id' || safeCol.toLowerCase() === 'geom') safeCol = `attr_${safeCol}`;
         attrKeyMap.set(k, safeCol);
-        attrColTypes.set(safeCol, 'TEXT');
+        const typeInfo = inferredTypes.get(k) || { kind: 'text', maxDecimals: 0, maxIntDigits: 0, hasNegative: false };
+        const sqlType = typeInfo.kind === 'integer' ? 'INTEGER' : typeInfo.kind === 'real' ? 'REAL' : 'TEXT';
+        attrColTypes.set(safeCol, sqlType);
+        attrOrigTypeMap.set(k, typeInfo);
       }
     });
   });
@@ -313,7 +319,8 @@ export async function exportToGeoPackage(
   // 7. Criar tabela da camada
   const colDefs = ['id INTEGER PRIMARY KEY AUTOINCREMENT', 'geom BLOB'];
   attrKeyMap.forEach((safeCol) => {
-    colDefs.push(`"${safeCol}" TEXT`);
+    const colType = attrColTypes.get(safeCol) || 'TEXT';
+    colDefs.push(`"${safeCol}" ${colType}`);
   });
 
   db.run(`CREATE TABLE "${safeTableName}" (${colDefs.join(', ')});`);
@@ -343,13 +350,8 @@ export async function exportToGeoPackage(
 
       attrKeyMap.forEach((_, origKey) => {
         const val = props[origKey];
-        if (val === undefined || val === null) {
-          rowValues.push(null);
-        } else if (typeof val === 'object') {
-          rowValues.push(JSON.stringify(val));
-        } else {
-          rowValues.push(String(val));
-        }
+        const typeInfo = attrOrigTypeMap.get(origKey);
+        rowValues.push(coerceAttributeValue(val, typeInfo));
       });
 
       insertStmt.run(rowValues);

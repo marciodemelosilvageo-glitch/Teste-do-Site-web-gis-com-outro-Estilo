@@ -1,5 +1,6 @@
 import { zipSync, strToU8 } from 'fflate';
 import { downloadFile, sanitizeFilename } from './utils';
+import { inferColumnTypes, coerceAttributeValue, InferredColumnType } from './attributeTypes';
 
 function normalizeFeature(f: any): any {
   if (!f) return null;
@@ -68,7 +69,15 @@ export async function exportToShapefile(
     });
   });
 
-  const fieldList: Array<{ original: string; dbfName: string; length: number }> = [];
+  const inferredTypes = inferColumnTypes(features);
+  const fieldList: Array<{
+    original: string;
+    dbfName: string;
+    dbfType: 'C' | 'N';
+    length: number;
+    decimals: number;
+    typeInfo?: InferredColumnType;
+  }> = [];
   const usedDbfNames = new Set<string>();
 
   Array.from(originalKeys).sort().forEach(orig => {
@@ -82,7 +91,35 @@ export async function exportToShapefile(
       counter++;
     }
     usedDbfNames.add(candidate);
-    fieldList.push({ original: orig, dbfName: candidate, length: 254 });
+
+    const typeInfo = inferredTypes.get(orig);
+    if (typeInfo && (typeInfo.kind === 'integer' || typeInfo.kind === 'real')) {
+      const signLen = typeInfo.hasNegative ? 1 : 0;
+      let decimals = typeInfo.kind === 'real' ? Math.min(typeInfo.maxDecimals, 15) : 0;
+      const decPartLen = decimals > 0 ? 1 + decimals : 0;
+      const rawWidth = signLen + Math.max(1, typeInfo.maxIntDigits) + decPartLen;
+      const length = Math.max(1, Math.min(19, rawWidth));
+      if (decimals > 0 && length < rawWidth) {
+        decimals = Math.max(0, length - signLen - Math.max(1, typeInfo.maxIntDigits) - 1);
+      }
+      fieldList.push({
+        original: orig,
+        dbfName: candidate,
+        dbfType: 'N',
+        length,
+        decimals,
+        typeInfo,
+      });
+    } else {
+      fieldList.push({
+        original: orig,
+        dbfName: candidate,
+        dbfType: 'C',
+        length: 254,
+        decimals: 0,
+        typeInfo,
+      });
+    }
   });
 
   // Bounding box global
@@ -302,8 +339,9 @@ export async function exportToShapefile(
     for (let i = 0; i < 11; i++) {
       dbfView.setUint8(fOffset + i, i < nameBytes.length ? nameBytes[i] : 0);
     }
-    dbfView.setUint8(fOffset + 11, 0x43); // 'C' (Character)
-    dbfView.setUint8(fOffset + 16, field.length); // 254 bytes
+    dbfView.setUint8(fOffset + 11, field.dbfType === 'N' ? 0x4E : 0x43); // 'N' (Numeric) ou 'C' (Character)
+    dbfView.setUint8(fOffset + 16, field.length);
+    dbfView.setUint8(fOffset + 17, field.decimals);
   });
 
   dbfView.setUint8(headerLength - 1, 0x0D); // Header terminator
@@ -317,11 +355,31 @@ export async function exportToShapefile(
     const props = feat.properties || {};
     fieldList.forEach(field => {
       const val = props[field.original];
-      const valStr = (val !== null && val !== undefined) ? String(val) : '';
-      const valBytes = encoder.encode(valStr);
+      if (field.dbfType === 'N') {
+        const coerced = coerceAttributeValue(val, field.typeInfo);
+        if (coerced === null || typeof coerced !== 'number') {
+          for (let c = 0; c < field.length; c++) {
+            dbfView.setUint8(fieldColOffset + c, 0x20); // nulo numérico = espaços
+          }
+        } else {
+          let numStr = field.decimals > 0 ? coerced.toFixed(field.decimals) : Math.trunc(coerced).toString();
+          if (numStr.length > field.length) {
+            numStr = numStr.slice(0, field.length);
+          }
+          const padded = numStr.padStart(field.length, ' ');
+          for (let c = 0; c < field.length; c++) {
+            dbfView.setUint8(fieldColOffset + c, padded.charCodeAt(c));
+          }
+        }
+      } else {
+        const valStr = (val !== null && val !== undefined)
+          ? (typeof val === 'object' ? JSON.stringify(val) : String(val))
+          : '';
+        const valBytes = encoder.encode(valStr);
 
-      for (let c = 0; c < field.length; c++) {
-        dbfView.setUint8(fieldColOffset + c, c < valBytes.length ? valBytes[c] : 0x20); // preenche com espaços
+        for (let c = 0; c < field.length; c++) {
+          dbfView.setUint8(fieldColOffset + c, c < valBytes.length ? valBytes[c] : 0x20); // preenche com espaços
+        }
       }
       fieldColOffset += field.length;
     });

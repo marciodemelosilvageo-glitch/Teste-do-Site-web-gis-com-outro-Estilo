@@ -9,6 +9,7 @@ import {
   getGeometryKind
 } from './utils';
 import { logActivity, UserRole } from './services/adminService';
+import { coerceGeoJsonFeatures } from './attributeTypes';
 
 export type ExportFormat = 'csv' | 'kml' | 'geojson' | 'gpkg' | 'kmz' | 'shapefile';
 
@@ -138,18 +139,19 @@ export const exportSelectedFeatures = async (
     }
 
     if (format === 'geojson') {
+      const rawGeoJsonFeatures = selectedFeatures.map(f => {
+        if (f.layer && typeof (f.layer as any).toGeoJSON === 'function') {
+          return (f.layer as any).toGeoJSON();
+        }
+        return {
+          type: "Feature",
+          properties: f.properties || {},
+          geometry: (f.layer as any)?.feature?.geometry || null
+        };
+      });
       const featureCollection = {
         type: "FeatureCollection",
-        features: selectedFeatures.map(f => {
-          if (f.layer && typeof (f.layer as any).toGeoJSON === 'function') {
-            return (f.layer as any).toGeoJSON();
-          }
-          return {
-            type: "Feature",
-            properties: f.properties || {},
-            geometry: (f.layer as any)?.feature?.geometry || null
-          };
-        })
+        features: coerceGeoJsonFeatures(rawGeoJsonFeatures)
       };
 
       const filename = `selecao_${safeId}.geojson`;

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { SelectedFeature } from '../types';
 import { dataSources } from '../data';
+import { coerceGeoJsonFeatures } from '../attributeTypes';
 import { 
   getIdentifier, 
   exportSelectionToCSV, 
@@ -249,7 +250,11 @@ export const ExportDashboard: React.FC<ExportDashboardProps> = ({
       }
 
       if (format === 'geojson') {
-        const jsonStr = JSON.stringify(geojson, null, 2);
+        const coercedGeojson = {
+          ...geojson,
+          features: coerceGeoJsonFeatures(geojson.features || []),
+        };
+        const jsonStr = JSON.stringify(coercedGeojson, null, 2);
         downloadFile(`Camada_${safeFilename}.geojson`, jsonStr, 'application/geo+json;charset=utf-8;');
       } else if (format === 'csv') {
         if (fullLayerGeometryKind !== 'point') {

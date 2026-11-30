@@ -27,6 +27,7 @@ import { LayoutComposer } from './layout/LayoutComposer';
 import { LayoutLayerStyleSnapshot, MainMapSnapshot } from './layout/types';
 import { useFeatureAccess } from '../context/FeatureAccessContext';
 import { logActivity } from '../services/adminService';
+import { coerceGeoJsonFeatures } from '../attributeTypes';
 
 // Calculo inteligente de amostragem espacial por grade geográfica
 // Garante que NUNCA haja pontos empilhados ou amontoados em zooms distantes (desaproximados)
@@ -1075,7 +1076,7 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
       if (format === 'geojson') {
         const fc = {
           type: 'FeatureCollection',
-          features: [feat]
+          features: coerceGeoJsonFeatures([feat])
         };
         downloadFile(filename, JSON.stringify(fc, null, 2), 'application/geo+json;charset=utf-8');
       } else if (format === 'kml') {
@@ -2462,7 +2463,7 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
       if (format === 'geojson') {
         const fc = {
           type: 'FeatureCollection',
-          features: [feat]
+          features: coerceGeoJsonFeatures([feat])
         };
         downloadFile(filename, JSON.stringify(fc, null, 2), 'application/geo+json;charset=utf-8');
       } else if (format === 'kml') {
