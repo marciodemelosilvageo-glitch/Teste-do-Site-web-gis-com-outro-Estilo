@@ -931,7 +931,7 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
   onOpenDetailsTab,
   onClearSearchSelectedFeatureId
 }) => {
-  const { can, guardAction, userRole } = useFeatureAccess();
+  const { can, canExport, guardAction, userRole } = useFeatureAccess();
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const lastMeasureModelRef = useRef<any>(null);
@@ -2019,6 +2019,13 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
   const [isDissolving, setIsDissolving] = useState<boolean>(false);
   const dissolvedLayerRef = useRef<L.GeoJSON | null>(null);
   const dissolvedOriginalLayersRef = useRef<Map<any, L.PathOptions>>(new Map());
+  const dissolvedFeatureRef = useRef<any | null>(null);
+  const [hasDissolvedFeature, setHasDissolvedFeature] = useState<boolean>(false);
+  const [dissolvedPartsCount, setDissolvedPartsCount] = useState<number>(0);
+  const [isDissolveExportMenuOpen, setIsDissolveExportMenuOpen] = useState<boolean>(false);
+  const [dissolveExportStatus, setDissolveExportStatus] = useState<'idle' | 'preparing' | 'done' | 'error'>('idle');
+  const dissolveExportMenuRef = useRef<HTMLDivElement>(null);
+  const dissolveExportStatusTimerRef = useRef<number | null>(null);
 
   // Sincronizar seleção com os estilos visuais e animação tracejada no mapa
   useEffect(() => {
@@ -2174,6 +2181,11 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
       selectedSvgOverlayRef.current.addTo(mapRef.current);
     }
 
+    dissolvedFeatureRef.current = null;
+    setHasDissolvedFeature(false);
+    setDissolvedPartsCount(0);
+    setIsDissolveExportMenuOpen(false);
+    setDissolveExportStatus('idle');
     setIsDissolved(false);
     setIsDissolving(false);
   }, [selectedFeatures]);
@@ -2190,6 +2202,9 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
       showToast(`Unindo ${polys.length} feições poligonais. Isso pode levar alguns segundos...`);
     }
 
+    dissolvedFeatureRef.current = null;
+    setHasDissolvedFeature(false);
+    setDissolvedPartsCount(0);
     setIsDissolving(true);
 
     setTimeout(() => {
@@ -2303,6 +2318,30 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
           })
         });
 
+        const areaM2 = Number(calculateGeodesicAreaMeters(unionResult as any).toFixed(2));
+        const areaHa = Number((areaM2 / 10000).toFixed(4));
+        const geomType = unionResult.geometry?.type;
+        const partsCount = geomType === 'MultiPolygon' ? (unionResult.geometry.coordinates?.length || 1) : 1;
+        const uniqueSources = Array.from(new Set(polys.map(p => p.sourceName).filter(Boolean)));
+        const camada = uniqueSources.join(', ') || 'camada';
+        const shortIds = polys.slice(0, 10).map(p => p.name || p.id).join(';');
+
+        dissolvedFeatureRef.current = {
+          type: 'Feature',
+          geometry: unionResult.geometry,
+          properties: {
+            camada,
+            qtd_feic: polys.length,
+            area_m2: areaM2,
+            area_ha: areaHa,
+            partes: partsCount,
+            ids: shortIds,
+            data: new Date().toISOString()
+          }
+        };
+        setHasDissolvedFeature(true);
+        setDissolvedPartsCount(partsCount);
+
         newDissolvedLayer.addTo(map);
         dissolvedLayerRef.current = newDissolvedLayer;
         setIsDissolved(true);
@@ -2360,6 +2399,97 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
       clearDissolve();
     }
   }, [isDissolved, can, clearDissolve]);
+
+  const canExportDissolved = isDissolved && !isDissolving && hasDissolvedFeature && selectedPolygonCount >= 2;
+
+  useEffect(() => {
+    if (!isDissolveExportMenuOpen) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (dissolveExportMenuRef.current && !dissolveExportMenuRef.current.contains(e.target as Node)) {
+        setIsDissolveExportMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsDissolveExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isDissolveExportMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (dissolveExportStatusTimerRef.current) {
+        window.clearTimeout(dissolveExportStatusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleExportDissolved = useCallback(async (format: 'geojson' | 'kml' | 'kmz' | 'gpkg' | 'shapefile') => {
+    if (!can('allowExportData')) {
+      guardAction('tool:export_data', 'Exportar Dados', () => {});
+      return;
+    }
+    if (!canExport(format)) {
+      guardAction(`data:export:${format}`, `Exportar ${format.toUpperCase()}`, () => {});
+      return;
+    }
+    const feat = dissolvedFeatureRef.current;
+    if (!feat || !canExportDissolved) return;
+
+    setDissolveExportStatus('preparing');
+    if (dissolveExportStatusTimerRef.current) {
+      window.clearTimeout(dissolveExportStatusTimerRef.current);
+    }
+
+    try {
+      const layerPart = sanitizeFilename(String(feat.properties?.camada || 'camada'));
+      const countPart = Number(feat.properties?.qtd_feic || selectedPolygonCount || 2);
+      const extMap: Record<'geojson' | 'kml' | 'kmz' | 'gpkg' | 'shapefile', string> = {
+        geojson: 'geojson',
+        kml: 'kml',
+        kmz: 'kmz',
+        gpkg: 'gpkg',
+        shapefile: 'zip'
+      };
+      const filename = `dissolvido_${layerPart}_${countPart}feicoes.${extMap[format]}`;
+
+      if (format === 'geojson') {
+        const fc = {
+          type: 'FeatureCollection',
+          features: [feat]
+        };
+        downloadFile(filename, JSON.stringify(fc, null, 2), 'application/geo+json;charset=utf-8');
+      } else if (format === 'kml') {
+        exportSelectionToKML(filename, [{ feature: feat }]);
+      } else if (format === 'kmz') {
+        const { exportToKMZ } = await import('../kmzExport');
+        await exportToKMZ(filename, [{ feature: feat }]);
+      } else if (format === 'gpkg') {
+        const { exportToGeoPackage } = await import('../geoPackageExport');
+        await exportToGeoPackage(filename, [{ feature: feat }], 'poligono_dissolvido');
+      } else if (format === 'shapefile') {
+        const { exportToShapefile } = await import('../shapefileExport');
+        await exportToShapefile(filename, [{ feature: feat }]);
+      }
+
+      logActivity('EXPORTACAO', `Exportou polígono dissolvido (${countPart} feições) em ${format.toUpperCase()}`, userRole);
+      setDissolveExportStatus('done');
+      setIsDissolveExportMenuOpen(false);
+    } catch (err) {
+      console.error('Erro ao exportar polígono dissolvido:', err);
+      setDissolveExportStatus('error');
+    } finally {
+      dissolveExportStatusTimerRef.current = window.setTimeout(() => {
+        setDissolveExportStatus('idle');
+      }, 2200);
+    }
+  }, [can, canExport, guardAction, canExportDissolved, selectedPolygonCount, userRole]);
 
   // Inicializar o Leaflet Map
   useEffect(() => {
@@ -4755,26 +4885,113 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
 
                 {/* 2.1. Botão Dissolver Feições Poligonais (visível com 2+ polígonos selecionados) */}
                 {can('allowDissolveFeatures') && selectedPolygonCount >= 2 && (
-                  <button
-                    type="button"
-                    id="btn-dissolve"
-                    onClick={handleToggleDissolve}
-                    disabled={isDissolving}
-                    className={`h-10 px-3.5 rounded-2xl flex items-center gap-1.5 border text-xs font-bold transition-all shadow-xl backdrop-blur-2xl cursor-pointer ${
-                      isDissolved
-                        ? 'bg-[#007AFF] text-white border-[#0066d6] shadow-blue-500/25'
-                        : 'bg-white/85 dark:bg-[#1c1c1e]/85 text-slate-700 dark:text-slate-200 border-black/5 dark:border-white/10 hover:bg-black/5 dark:hover:bg-white/10'
-                    }`}
-                    title={isDissolved ? "Desfazer união dos polígonos selecionados" : "Unir os polígonos selecionados em contorno único"}
-                  >
-                    {isDissolving ? (
-                      <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin shrink-0" />
-                    ) : (
-                      <Combine className="w-4 h-4 shrink-0" />
+                  <div className="flex items-start gap-1.5">
+                    <button
+                      type="button"
+                      id="btn-dissolve"
+                      onClick={handleToggleDissolve}
+                      disabled={isDissolving}
+                      className={`h-10 px-3.5 rounded-2xl flex items-center gap-1.5 border text-xs font-bold transition-all shadow-xl backdrop-blur-2xl cursor-pointer ${
+                        isDissolved
+                          ? 'bg-[#007AFF] text-white border-[#0066d6] shadow-blue-500/25'
+                          : 'bg-white/85 dark:bg-[#1c1c1e]/85 text-slate-700 dark:text-slate-200 border-black/5 dark:border-white/10 hover:bg-black/5 dark:hover:bg-white/10'
+                      }`}
+                      title={isDissolved ? "Desfazer união dos polígonos selecionados" : "Unir os polígonos selecionados em contorno único"}
+                    >
+                      {isDissolving ? (
+                        <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin shrink-0" />
+                      ) : (
+                        <Combine className="w-4 h-4 shrink-0" />
+                      )}
+                      <span className="hidden sm:inline">{isDissolved ? 'Desfazer dissolução' : 'Dissolver'}</span>
+                      <span className="sm:hidden">{isDissolved ? 'Desfazer' : 'Dissolver'}</span>
+                    </button>
+
+                    {/* 2.2. Botão Exportar Polígono Dissolvido (sem CSV; estados inline) */}
+                    {isDissolved && (
+                      <div className="relative flex flex-col items-end" ref={dissolveExportMenuRef}>
+                        <button
+                          type="button"
+                          id="btn-export-dissolved"
+                          disabled={!canExportDissolved || dissolveExportStatus === 'preparing'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!can('allowExportData')) {
+                              guardAction('tool:export_data', 'Exportar Dados', () => {});
+                              return;
+                            }
+                            setIsDissolveExportMenuOpen(prev => !prev);
+                          }}
+                          className={`h-10 px-3.5 rounded-2xl flex items-center gap-1.5 border text-xs font-bold transition-all shadow-xl backdrop-blur-2xl ${
+                            !canExportDissolved || dissolveExportStatus === 'preparing'
+                              ? 'opacity-50 cursor-not-allowed bg-white/75 dark:bg-[#1c1c1e]/75 text-slate-400 border-black/5 dark:border-white/10'
+                              : dissolveExportStatus === 'done'
+                              ? 'bg-emerald-500/90 text-white border-emerald-600 cursor-pointer'
+                              : dissolveExportStatus === 'error'
+                              ? 'bg-rose-500/90 text-white border-rose-600 cursor-pointer'
+                              : 'bg-white/85 dark:bg-[#1c1c1e]/85 text-slate-700 dark:text-slate-200 border-black/5 dark:border-white/10 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer'
+                          }`}
+                          title="Exportar polígono dissolvido (limite único)"
+                        >
+                          {dissolveExportStatus === 'preparing' ? (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          ) : dissolveExportStatus === 'done' ? (
+                            <Check className="w-4 h-4 shrink-0" />
+                          ) : dissolveExportStatus === 'error' ? (
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <Download className="w-4 h-4 text-[#007AFF] shrink-0" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {dissolveExportStatus === 'preparing'
+                              ? 'Preparando...'
+                              : dissolveExportStatus === 'done'
+                              ? 'Concluído'
+                              : dissolveExportStatus === 'error'
+                              ? 'Erro'
+                              : 'Exportar dissolvido'}
+                          </span>
+                          <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isDissolveExportMenuOpen ? 'rotate-180' : ''}`} />
+                        </button>
+
+                        {dissolvedPartsCount > 1 && canExportDissolved && (
+                          <span className="mt-1 px-2 py-0.5 rounded-full bg-white/85 dark:bg-[#1c1c1e]/85 backdrop-blur-md border border-black/5 dark:border-white/10 text-[10px] font-semibold text-slate-600 dark:text-slate-300 shadow-xs">
+                            resultado com {dissolvedPartsCount} partes
+                          </span>
+                        )}
+
+                        {isDissolveExportMenuOpen && canExportDissolved && (
+                          <div
+                            style={{ zIndex: isMobile ? MOBILE_Z_INDEX.POPOVER : 1300 }}
+                            className="absolute right-0 top-11 w-44 bg-white/95 dark:bg-[#2c2c2e]/95 backdrop-blur-2xl rounded-2xl shadow-2xl border border-black/10 dark:border-white/10 py-1.5 animate-fadeIn"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {[
+                              { id: 'gpkg' as const, label: 'GeoPackage', hint: 'QGIS', allowed: canExport('gpkg') },
+                              { id: 'shapefile' as const, label: 'Shapefile (.zip)', hint: 'GIS', allowed: canExport('shapefile') },
+                              { id: 'geojson' as const, label: 'GeoJSON', hint: 'Web', allowed: canExport('geojson') },
+                              { id: 'kml' as const, label: 'KML', hint: 'Earth', allowed: canExport('kml') },
+                              { id: 'kmz' as const, label: 'KMZ', hint: 'Earth', allowed: canExport('kmz') },
+                            ].map(fmt => (
+                              <button
+                                key={fmt.id}
+                                type="button"
+                                onClick={() => handleExportDissolved(fmt.id)}
+                                className={`w-full text-left px-3 py-1.5 text-xs flex items-center justify-between cursor-pointer transition-colors ${
+                                  fmt.allowed
+                                    ? 'text-slate-700 dark:text-slate-200 hover:bg-black/5 dark:hover:bg-white/10'
+                                    : 'text-slate-400 dark:text-slate-500 hover:bg-black/5 dark:hover:bg-white/10'
+                                }`}
+                              >
+                                <span className="font-semibold">{fmt.label}</span>
+                                <span className="text-[10px] text-slate-400">{fmt.allowed ? fmt.hint : 'Bloqueado'}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     )}
-                    <span className="hidden sm:inline">{isDissolved ? 'Desfazer dissolução' : 'Dissolver'}</span>
-                    <span className="sm:hidden">{isDissolved ? 'Desfazer' : 'Dissolver'}</span>
-                  </button>
+                  </div>
                 )}
 
                 {/* 3. Botão de Camadas Estilo Apple (Floating Pill) */}
