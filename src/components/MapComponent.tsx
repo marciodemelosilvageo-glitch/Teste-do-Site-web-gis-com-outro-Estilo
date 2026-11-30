@@ -2093,6 +2093,11 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
   const selectedSvgOverlayRef = useRef<L.LayerGroup | null>(null);
   const selectedSvgRendererRef = useRef<L.SVG | null>(null);
 
+  const [isDissolved, setIsDissolved] = useState<boolean>(false);
+  const [isDissolving, setIsDissolving] = useState<boolean>(false);
+  const dissolvedLayerRef = useRef<L.GeoJSON | null>(null);
+  const dissolvedOriginalLayersRef = useRef<Map<any, L.PathOptions>>(new Map());
+
   // Sincronizar seleção com os estilos visuais e animação tracejada no mapa
   useEffect(() => {
     // Redefine todos os estilos para os padrões antes de aplicar a nova seleção
@@ -2114,17 +2119,38 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
     selectedFeatures.forEach(feat => {
       const lyr = feat.layer as any;
       if (lyr) {
-        applySelectedStyleToLayer(lyr, true);
         const geo = lyr.feature || (typeof lyr.toGeoJSON === 'function' ? lyr.toGeoJSON() : null);
         const geomType = geo?.geometry?.type;
-        if (geo && geomType && geomType !== 'Point' && geomType !== 'MultiPoint') {
-          svgFeatures.push(geo);
+        const isPolygon = geomType === 'Polygon' || geomType === 'MultiPolygon';
+
+        // Quando dissolvido, polígonos ficam sem contorno/preenchimento individuais (somente a borda dissolvida aparece)
+        if (isDissolved && isPolygon) {
+          const hideSub = (sub: any) => {
+            if (typeof sub.setStyle === 'function') {
+              sub.setStyle({ stroke: false, opacity: 0, weight: 0, fillOpacity: 0, dashArray: '', className: '' });
+            }
+            const el = sub._path || (typeof sub.getElement === 'function' ? sub.getElement() : null);
+            if (el) {
+              el.classList.remove('selected-feature-animated-dash');
+              el.removeAttribute('stroke-dasharray');
+            }
+          };
+          if (typeof lyr.eachLayer === 'function') {
+            lyr.eachLayer(hideSub);
+          } else {
+            hideSub(lyr);
+          }
+        } else {
+          applySelectedStyleToLayer(lyr, true);
+          if (geo && geomType && geomType !== 'Point' && geomType !== 'MultiPoint') {
+            svgFeatures.push(geo);
+          }
         }
       }
     });
 
     // Renderiza a borda tracejada animada (marching ants) em SVG por cima do Canvas para manter fluidez + animação
-    if (svgFeatures.length > 0 && mapRef.current) {
+    if (!isDissolved && svgFeatures.length > 0 && mapRef.current) {
       if (!selectedSvgRendererRef.current) {
         selectedSvgRendererRef.current = L.svg({ padding: 0.5 });
       }
@@ -2162,15 +2188,11 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
       const customColor = layerColorsRef.current["Localidades (Piauí)"] || '#FF3B30';
       updateLocalidadesViewport(locLayer, mapRef.current, selectedFeatures, customColor);
     }
-  }, [selectedFeatures]);
+  }, [selectedFeatures, isDissolved]);
 
   // ==============================================================
   // DISSOLVER FEIÇÕES POLIGONAIS (Turf v7 Union)
   // ==============================================================
-  const [isDissolved, setIsDissolved] = useState<boolean>(false);
-  const [isDissolving, setIsDissolving] = useState<boolean>(false);
-  const dissolvedLayerRef = useRef<L.GeoJSON | null>(null);
-  const dissolvedOriginalLayersRef = useRef<Map<any, L.PathOptions>>(new Map());
 
   // Filtrar apenas feições poligonais válidas da seleção (Polygon / MultiPolygon)
   const selectedPolygonFeatures = useMemo(() => {
@@ -2296,32 +2318,44 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
           dissolvedLayerRef.current = null;
         }
 
-        // Atenuar/esconder bordas internas das feições selecionadas
-        polys.forEach(p => {
-          const layer = p.layer as any;
-          if (!layer) return;
-          if (!dissolvedOriginalLayersRef.current.has(layer)) {
-            dissolvedOriginalLayersRef.current.set(layer, {
+        // Ocultar completamente contornos e preenchimentos individuais das feições (incluindo subcamadas)
+        const hideIndividualLayer = (sub: any) => {
+          if (!sub) return;
+          if (!dissolvedOriginalLayersRef.current.has(sub)) {
+            dissolvedOriginalLayersRef.current.set(sub, {
               stroke: true,
-              ...(layer.defaultStyle || layer.options || {}),
-              color: layer.defaultStyle?.color || layer.options?.color || '#007AFF',
-              weight: layer.defaultStyle?.weight || layer.options?.weight || 3,
-              opacity: layer.defaultStyle?.opacity ?? layer.options?.opacity ?? 1,
-              fillColor: layer.defaultStyle?.fillColor || layer.options?.fillColor || '#007AFF',
-              fillOpacity: layer.defaultStyle?.fillOpacity ?? layer.options?.fillOpacity ?? 0.45,
+              ...(sub.defaultStyle || sub.options || {}),
+              color: sub.defaultStyle?.color || sub.options?.color || '#007AFF',
+              weight: sub.defaultStyle?.weight || sub.options?.weight || 3,
+              opacity: sub.defaultStyle?.opacity ?? sub.options?.opacity ?? 1,
+              fillColor: sub.defaultStyle?.fillColor || sub.options?.fillColor || '#007AFF',
+              fillOpacity: sub.defaultStyle?.fillOpacity ?? sub.options?.fillOpacity ?? 0.45,
             });
           }
-          if (typeof layer.setStyle === 'function') {
-            layer.setStyle({
+          if (typeof sub.setStyle === 'function') {
+            sub.setStyle({
               opacity: 0,
               weight: 0,
-              stroke: false
+              stroke: false,
+              fillOpacity: 0,
+              dashArray: '',
+              className: ''
             });
           }
-          const el = layer._path || (typeof layer.getElement === 'function' ? layer.getElement() : null);
+          const el = sub._path || (typeof sub.getElement === 'function' ? sub.getElement() : null);
           if (el) {
             el.classList.remove('selected-feature-animated-dash');
             el.removeAttribute('stroke-dasharray');
+          }
+        };
+
+        polys.forEach(p => {
+          const layer = p.layer as any;
+          if (!layer) return;
+          if (typeof layer.eachLayer === 'function') {
+            layer.eachLayer((sub: any) => hideIndividualLayer(sub));
+          } else {
+            hideIndividualLayer(layer);
           }
         });
 
@@ -2338,10 +2372,10 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
             pane: 'dissolvedPane',
             interactive: false,
             color: '#007AFF',
-            weight: 4,
+            weight: 3.5,
             opacity: 1,
             fillColor: '#007AFF',
-            fillOpacity: 0.08,
+            fillOpacity: 0.22,
             lineCap: 'round',
             lineJoin: 'round'
           })
