@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import { RefreshCw, Plus, Minus, Lock, Unlock } from 'lucide-react';
 import { LayoutLayerStyleSnapshot, MapFrameLayoutItem } from './types';
+import { computeFrameLatLngBounds, latLngToUtm } from './cartographyUtils';
 
 interface MapFrameItemProps {
   item: MapFrameLayoutItem;
@@ -218,6 +219,42 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
     });
   }, [item.layers]);
 
+  const gridOverlay = useMemo(() => {
+    const grid = item.grid;
+    if (!grid?.enabled) return null;
+
+    const bounds = computeFrameLatLngBounds(item.center, frameZoom, item.widthMm, item.heightMm);
+    const step = grid.system === 'utm'
+      ? Math.max(0.002, (grid.intervalMeters || 2000) / 111320)
+      : Math.max(0.002, grid.intervalDeg || 0.05);
+
+    const lngSpan = bounds.east - bounds.west;
+    const latSpan = bounds.north - bounds.south;
+    if (lngSpan <= 0 || latSpan <= 0) return null;
+
+    const vLines: Array<{ pct: number; label: string }> = [];
+    const startLng = Math.ceil(bounds.west / step) * step;
+    for (let lng = startLng; lng <= bounds.east && vLines.length < 18; lng += step) {
+      const pct = ((lng - bounds.west) / lngSpan) * 100;
+      const label = grid.system === 'utm'
+        ? `${latLngToUtm(item.center[0], lng).easting}`
+        : `${lng.toFixed(3)}°`;
+      vLines.push({ pct, label });
+    }
+
+    const hLines: Array<{ pct: number; label: string }> = [];
+    const startLat = Math.ceil(bounds.south / step) * step;
+    for (let lat = startLat; lat <= bounds.north && hLines.length < 18; lat += step) {
+      const pct = ((bounds.north - lat) / latSpan) * 100;
+      const label = grid.system === 'utm'
+        ? `${latLngToUtm(lat, item.center[1]).northing}`
+        : `${lat.toFixed(3)}°`;
+      hLines.push({ pct, label });
+    }
+
+    return { vLines, hLines, color: grid.color || '#334155', showLabels: grid.showLabels !== false };
+  }, [item.grid, item.center, frameZoom, item.widthMm, item.heightMm]);
+
   return (
     <div
       className="relative w-full h-full bg-white overflow-hidden group"
@@ -231,6 +268,66 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
         ref={containerRef}
         className={`w-full h-full bg-white ${isInteractive ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'}`}
       />
+
+      {/* Grade de Coordenadas / Graticule (Graus ou UTM) */}
+      {gridOverlay && (
+        <svg className="pointer-events-none absolute inset-0 w-full h-full z-[420]">
+          {gridOverlay.vLines.map((line, idx) => (
+            <g key={`vx-${idx}`}>
+              <line
+                x1={`${line.pct}%`}
+                y1="0%"
+                x2={`${line.pct}%`}
+                y2="100%"
+                stroke={gridOverlay.color}
+                strokeWidth="0.75"
+                strokeOpacity="0.45"
+                strokeDasharray="3,3"
+              />
+              {gridOverlay.showLabels && (
+                <text
+                  x={`${line.pct}%`}
+                  y="11"
+                  textAnchor="middle"
+                  fill={gridOverlay.color}
+                  fontSize="8"
+                  fontWeight="700"
+                  fontFamily="ui-monospace, SFMono-Regular, monospace"
+                >
+                  {line.label}
+                </text>
+              )}
+            </g>
+          ))}
+          {gridOverlay.hLines.map((line, idx) => (
+            <g key={`hy-${idx}`}>
+              <line
+                x1="0%"
+                y1={`${line.pct}%`}
+                x2="100%"
+                y2={`${line.pct}%`}
+                stroke={gridOverlay.color}
+                strokeWidth="0.75"
+                strokeOpacity="0.45"
+                strokeDasharray="3,3"
+              />
+              {gridOverlay.showLabels && (
+                <text
+                  x="4"
+                  y={`${line.pct}%`}
+                  dy="-2"
+                  fill={gridOverlay.color}
+                  fontSize="8"
+                  fontWeight="700"
+                  fontFamily="ui-monospace, SFMono-Regular, monospace"
+                >
+                  {line.label}
+                </text>
+              )}
+            </g>
+          ))}
+        </svg>
+      )}
 
       {/* Controles flutuantes do quadro (ocultos na impressão) */}
       <div

@@ -52,6 +52,16 @@ export function getPaperDimensionsMm(page: PageConfig): { widthMm: number; heigh
   };
 }
 
+export interface LayerSymbologyConfig {
+  mode: 'single' | 'categorical' | 'graduated';
+  field?: string;
+  categoryColors?: Record<string, string>;
+  breaks?: Array<{ min: number; max: number; color: string; label: string }>;
+  labelField?: string;
+  labelSizePt?: number;
+  labelColor?: string;
+}
+
 export interface LayoutLayerStyleSnapshot {
   name: string;
   geojson: any;
@@ -62,6 +72,7 @@ export interface LayoutLayerStyleSnapshot {
   isPointLayer: boolean;
   visible: boolean;
   order: number;
+  symbology?: LayerSymbologyConfig;
 }
 
 export interface MainMapSnapshot {
@@ -70,6 +81,15 @@ export interface MainMapSnapshot {
   basemap: string;
   layers: LayoutLayerStyleSnapshot[];
   capturedAt: number;
+}
+
+export interface MapGridConfig {
+  enabled: boolean;
+  system: 'deg' | 'utm';
+  intervalDeg: number;
+  intervalMeters: number;
+  showLabels: boolean;
+  color: string;
 }
 
 export type LayoutItemType =
@@ -99,6 +119,14 @@ export interface BaseLayoutItem {
   visible: boolean;
   locked: boolean;
   zIndex: number;
+  groupId?: string;
+  lockAspectRatio?: boolean;
+  bgColor?: string;
+  borderColor?: string;
+  borderWidthMm?: number;
+  borderDash?: 'solid' | 'dashed' | 'dotted';
+  borderRadiusMm?: number;
+  shadow?: boolean;
 }
 
 export interface MapFrameLayoutItem extends BaseLayoutItem {
@@ -107,8 +135,102 @@ export interface MapFrameLayoutItem extends BaseLayoutItem {
   zoom: number;
   basemap: string;
   layers: LayoutLayerStyleSnapshot[];
-  borderColor?: string;
-  borderWidthMm?: number;
+  grid?: MapGridConfig;
 }
 
-export type LayoutItem = MapFrameLayoutItem | BaseLayoutItem;
+export interface TextBasedLayoutItem extends BaseLayoutItem {
+  type: 'title' | 'text';
+  text: string;
+  fontFamily: string;
+  fontSizePt: number;
+  fontWeight: 'normal' | 'medium' | 'semibold' | 'bold' | 'black';
+  color: string;
+  align: 'left' | 'center' | 'right';
+}
+
+export interface LegendLayoutItem extends BaseLayoutItem {
+  type: 'legend';
+  title: string;
+  columns: 1 | 2;
+  fontSizePt: number;
+  color: string;
+  customLabels: Record<string, string>;
+}
+
+export interface ScaleBarLayoutItem extends BaseLayoutItem {
+  type: 'scale-bar';
+  style: 'alternating' | 'line' | 'numeric';
+  unit: 'auto' | 'm' | 'km';
+  segments: number;
+  showNumeric: boolean;
+  color: string;
+  fontSizePt: number;
+}
+
+export interface NorthArrowLayoutItem extends BaseLayoutItem {
+  type: 'north-arrow';
+  variant: 'classic' | 'minimal' | 'compass' | 'modern';
+  color: string;
+}
+
+export interface ImageLayoutItem extends BaseLayoutItem {
+  type: 'image';
+  src: string;
+  fit: 'contain' | 'cover';
+}
+
+export interface ShapeLayoutItem extends BaseLayoutItem {
+  type: 'shape';
+  shapeKind: 'rect' | 'ellipse' | 'line' | 'arrow';
+  fillColor: string;
+  strokeColor: string;
+  strokeWidthMm: number;
+}
+
+export interface FrameLayoutItem extends BaseLayoutItem {
+  type: 'frame';
+  strokeColor: string;
+  strokeWidthMm: number;
+  doubleLine: boolean;
+}
+
+export interface OverviewMapLayoutItem extends BaseLayoutItem {
+  type: 'overview-map';
+  basemap: string;
+  zoomOffset: number;
+  extentColor: string;
+}
+
+export interface AttributeTableLayoutItem extends BaseLayoutItem {
+  type: 'attribute-table';
+  layerName: string;
+  fields: string[];
+  maxRows: number;
+  fontSizePt: number;
+  color: string;
+}
+
+export interface StampLayoutItem extends BaseLayoutItem {
+  type: 'stamp';
+  author: string;
+  source: string;
+  crs: string;
+  dateText: string;
+  showAutoScale: boolean;
+  customNote: string;
+  fontSizePt: number;
+  color: string;
+}
+
+export type LayoutItem =
+  | MapFrameLayoutItem
+  | TextBasedLayoutItem
+  | LegendLayoutItem
+  | ScaleBarLayoutItem
+  | NorthArrowLayoutItem
+  | ImageLayoutItem
+  | ShapeLayoutItem
+  | FrameLayoutItem
+  | OverviewMapLayoutItem
+  | AttributeTableLayoutItem
+  | StampLayoutItem;
