@@ -2489,6 +2489,28 @@ html[data-cnefe-animating="true"] .cnefe-drag-no-transition {
   animation: iosLoadingCapsuleOut 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+@keyframes iosProgressIndeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.ios-progress-indeterminate {
+  animation: iosProgressIndeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes iosLayerFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.ios-layer-fade-in {
+  animation: iosLayerFadeIn 400ms ease-out forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   @keyframes iosLoadingCapsuleIn {
     from { opacity: 0; }
@@ -2500,5 +2522,8 @@ html[data-cnefe-animating="true"] .cnefe-drag-no-transition {
   }
   .ios-activity-tick {
     animation-duration: 1.8s;
+  }
+  .ios-layer-fade-in {
+    animation-duration: 150ms;
   }
 }

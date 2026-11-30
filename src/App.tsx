@@ -370,15 +370,32 @@ export default function App() {
   const hasCnefeSearch = hasCnefeResults || Boolean(searchCoordinates && searchCoordinates.length > 0);
 
   // Estados de Carregamento e Status do Mapa (contador de cargas ativas: liga +1, desliga -1, nunca abaixo de 0)
-  const [loadingCount, setLoadingCount] = useState<number>(1);
+  const [loadingProgress, setLoadingProgress] = useState<{ active: number; total: number; completed: number }>({
+    active: 1,
+    total: 1,
+    completed: 0
+  });
+  const loadingCount = loadingProgress.active;
   const isLoading = loadingCount > 0;
   const setIsLoading = useCallback((loading: boolean | ((prev: boolean) => boolean)) => {
-    setLoadingCount((prevCount) => {
-      const nextBool = typeof loading === 'function' ? loading(prevCount > 0) : loading;
+    setLoadingProgress((prev) => {
+      const nextBool = typeof loading === 'function' ? loading(prev.active > 0) : loading;
       if (nextBool) {
-        return prevCount + 1;
+        return {
+          active: prev.active + 1,
+          total: prev.total + 1,
+          completed: prev.completed
+        };
       }
-      return Math.max(0, prevCount - 1);
+      const nextActive = Math.max(0, prev.active - 1);
+      if (nextActive === 0) {
+        return { active: 0, total: 0, completed: 0 };
+      }
+      return {
+        active: nextActive,
+        total: prev.total,
+        completed: prev.completed + 1
+      };
     });
   }, []);
   const [statusText, setStatusText] = useState<string>('Carregando dados...');
@@ -4122,6 +4139,9 @@ export default function App() {
               setStatusText={setStatusText}
               isLoading={isLoading}
               setIsLoading={setIsLoading}
+              loadingCount={loadingProgress.active}
+              loadingTotal={loadingProgress.total}
+              loadingCompleted={loadingProgress.completed}
               activeLayers={activeLayers}
               setActiveLayers={handleSetActiveLayers}
               setMapInstance={setMapInstance}
@@ -4382,6 +4402,9 @@ export default function App() {
               setStatusText={setStatusText}
               isLoading={isLoading}
               setIsLoading={setIsLoading}
+              loadingCount={loadingProgress.active}
+              loadingTotal={loadingProgress.total}
+              loadingCompleted={loadingProgress.completed}
               activeLayers={activeLayers}
               setActiveLayers={handleSetActiveLayers}
               setMapInstance={setMapInstance}
