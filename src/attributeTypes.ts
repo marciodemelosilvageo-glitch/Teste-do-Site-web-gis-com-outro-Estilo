@@ -7,7 +7,7 @@ export interface InferredColumnType {
   hasNegative: boolean;
 }
 
-const NUMERIC_STRING_REGEX = /^-?\d+(\.\d+)?$/;
+const NUMERIC_STRING_REGEX = /^-?\d+([.,]\d+)?$/;
 
 const CODE_KEY_PATTERNS = [
   'cd_',
@@ -86,11 +86,12 @@ function analyzeNumericValue(
   if (typeof val === 'string') {
     const trimmed = val.trim();
     if (!trimmed || !NUMERIC_STRING_REGEX.test(trimmed)) return null;
-    if (hasLeadingZeroInteger(trimmed)) return null;
-    if (countSignificantDigits(trimmed) > 15) return null;
+    const normalized = trimmed.replace(',', '.');
+    if (hasLeadingZeroInteger(normalized)) return null;
+    if (countSignificantDigits(normalized) > 15) return null;
 
-    const isNegative = trimmed.startsWith('-');
-    const unsigned = isNegative ? trimmed.slice(1) : trimmed;
+    const isNegative = normalized.startsWith('-');
+    const unsigned = isNegative ? normalized.slice(1) : normalized;
     const [intPart, decPart = ''] = unsigned.split('.');
     return {
       isInteger: decPart.length === 0,
@@ -193,7 +194,7 @@ export function coerceAttributeValue(
   }
 
   if (typeInfo && (typeInfo.kind === 'integer' || typeInfo.kind === 'real')) {
-    const num = typeof val === 'number' ? val : Number(String(val).trim());
+    const num = typeof val === 'number' ? val : Number(String(val).trim().replace(',', '.'));
     return Number.isFinite(num) ? num : null;
   }
 

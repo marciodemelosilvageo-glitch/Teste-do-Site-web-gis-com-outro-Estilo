@@ -111,13 +111,27 @@ describe('Attribute Type Inference & Coercion', () => {
     assert.equal(inferred.get('meta')?.kind, 'text');
   });
 
-  test('inferColumnTypes rejects Brazilian comma-formatted numbers as numeric', () => {
+  test('inferColumnTypes accepts decimal comma (23,4) as real and rejects mixed text or thousand separators', () => {
     const features = [
-      { properties: { valor: '1.234,56' } },
-      { properties: { valor: '100' } },
+      { properties: { valor_br: '1.234,56', medida: '23,4', inteiro: '23', bairro: 'baladao 14' } },
+      { properties: { valor_br: '100', medida: '10', inteiro: '532', bairro: 'centro' } },
     ];
     const inferred = inferColumnTypes(features);
-    assert.equal(inferred.get('valor')?.kind, 'text');
+    assert.equal(inferred.get('valor_br')?.kind, 'text');
+    assert.equal(inferred.get('bairro')?.kind, 'text');
+    assert.deepEqual(inferred.get('medida'), {
+      kind: 'real',
+      maxDecimals: 1,
+      maxIntDigits: 2,
+      hasNegative: false,
+    });
+    assert.deepEqual(inferred.get('inteiro'), {
+      kind: 'integer',
+      maxDecimals: 0,
+      maxIntDigits: 3,
+      hasNegative: false,
+    });
+    assert.equal(coerceAttributeValue('23,4', inferred.get('medida')), 23.4);
   });
 
   test('coerceAttributeValue converts numeric values and preserves nulls/text', () => {
