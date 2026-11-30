@@ -539,7 +539,7 @@ const AppleSidebarInner: React.FC<AppleSidebarProps> = ({
     }
   }, [activeTab, isCustomizerModalOpen, can]);
 
-  const handleSaveUsefulCards = (newIds: string[]) => {
+  const handleSaveUsefulCards = (newIds: string[], options?: { silent?: boolean }) => {
     const targetNorm = customizerLayer ? customizerLayer.norm : normalizedLayer;
     const targetName = customizerLayer ? customizerLayer.name : activeLayerName;
 
@@ -579,8 +579,10 @@ const AppleSidebarInner: React.FC<AppleSidebarProps> = ({
       }
     } catch (e) {}
 
-    logActivity('FEICAO', `Personalizou informações úteis da camada "${targetName || 'Camada'}"`, userRole);
-    showToast(targetName ? `Informações úteis de ${targetName} salvas com sucesso!` : 'Informações úteis personalizadas com sucesso!');
+    if (!options?.silent) {
+      logActivity('FEICAO', `Personalizou informações úteis da camada "${targetName || 'Camada'}"`, userRole);
+      showToast(targetName ? `Informações úteis de ${targetName} salvas com sucesso!` : 'Informações úteis personalizadas com sucesso!');
+    }
   };
 
   const handleResetUsefulCards = () => {
@@ -2862,7 +2864,7 @@ const AppleSidebarInner: React.FC<AppleSidebarProps> = ({
                 allOptionsMap={usefulCardsCatalog.valuesMap}
                 selectedIds={getEffectiveCardIds(userKey, customizerLayer?.norm ?? normalizedLayer)}
                 historyIds={getLayerHistoryIds(userKey, customizerLayer?.norm ?? normalizedLayer)}
-                onSave={handleSaveUsefulCards}
+                onSave={(newIds) => handleSaveUsefulCards(newIds, { silent: true })}
                 onReset={handleResetUsefulCards}
                 maxItems={8}
                 layerName={customizerLayer?.name || activeLayerName}
