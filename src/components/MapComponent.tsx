@@ -23,6 +23,8 @@ import { getIdentifier, getTranslatedValue, getFeatureCenter, patchMeasureContro
 import { createCategoryPinIcon, detectCategoryFromData, getCategoryConfig } from '../categories';
 import { MOBILE_Z_INDEX } from '../constants/mobileZIndex';
 import { MapLoadingIndicator } from './MapLoadingIndicator';
+import { LayoutComposer } from './layout/LayoutComposer';
+import { LayoutLayerStyleSnapshot, MainMapSnapshot } from './layout/types';
 import { useFeatureAccess } from '../context/FeatureAccessContext';
 import { logActivity } from '../services/adminService';
 
@@ -1268,6 +1270,9 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
     onSearchPolygonAddressesRef.current = onSearchPolygonAddresses;
   }, [onSearchPolygonAddresses]);
   
+  const [isLayoutComposerOpen, setIsLayoutComposerOpen] = useState(false);
+  const [layoutSnapshot, setLayoutSnapshot] = useState<MainMapSnapshot | null>(null);
+
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   useEffect(() => {
     if (isPrintMode) {
@@ -1391,6 +1396,60 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
 
   // Estado de visibilidade individual das camadas presentes nas camadas ativas (true = visível no mapa, false = desativada temporariamente)
   const [visibleLayers, setVisibleLayers] = useState<Record<string, boolean>>({});
+
+  const captureMainMapSnapshot = useCallback((): MainMapSnapshot => {
+    const map = mapRef.current;
+    const centerObj = map ? map.getCenter() : { lat: -5.0892, lng: -42.8019 };
+    const zoom = map ? map.getZoom() : 12;
+
+    const layers: LayoutLayerStyleSnapshot[] = activeLayers
+      .map((name, index) => {
+        const source = dataSources.find(s => s.name === name);
+        const lyr = loadedLayersRef.current[name] as any;
+        let geojson: any = null;
+        if (lyr && typeof lyr.toGeoJSON === 'function') {
+          try {
+            geojson = lyr.toGeoJSON();
+          } catch {
+            geojson = null;
+          }
+        }
+        const defaultColor = source ? getLayerColor(source.name) : '#007AFF';
+        const fillColor = layerColorsRef.current[name] || defaultColor;
+        const strokeColor = layerStrokeColorsRef.current[name] || fillColor;
+        const firstGeomType = geojson?.features?.[0]?.geometry?.type || geojson?.geometry?.type;
+        const isPointLayer = Boolean(
+          name === 'Localidades (Piauí)' || firstGeomType === 'Point' || firstGeomType === 'MultiPoint'
+        );
+        const fillOpacity = layerOpacities[name] ?? (isPointLayer ? 0.5 : (name === 'Municipios' ? 0 : 0.1));
+
+        return {
+          name,
+          geojson,
+          fillColor,
+          strokeColor,
+          strokeWeight: isPointLayer ? 1.5 : 2,
+          fillOpacity,
+          isPointLayer,
+          visible: visibleLayers[name] !== false && Boolean(geojson),
+          order: index,
+        };
+      })
+      .filter(l => l.geojson !== null);
+
+    return {
+      center: [centerObj.lat, centerObj.lng],
+      zoom,
+      basemap,
+      layers,
+      capturedAt: Date.now(),
+    };
+  }, [activeLayers, visibleLayers, layerOpacities, basemap]);
+
+  const handleOpenLayoutComposer = useCallback(() => {
+    setLayoutSnapshot(captureMainMapSnapshot());
+    setIsLayoutComposerOpen(true);
+  }, [captureMainMapSnapshot]);
 
 
 
@@ -4812,20 +4871,20 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
                   <Navigation className={`w-4 h-4 ${showUserLocation ? 'text-white animate-pulse' : 'text-[#007AFF]'}`} />
                 </button>
 
-                {/* Impressão A4 */}
-                {can('allowPrintA4') && onTogglePrintMode && (
+                {/* Compositor de Mapas / Impressão A4 */}
+                {can('allowPrintA4') && (
                   <button 
                     type="button"
-                    onClick={onTogglePrintMode}
+                    onClick={handleOpenLayoutComposer}
                     className={`w-10 h-10 rounded-2xl flex items-center justify-center shadow-xl border border-black/5 dark:border-white/10 backdrop-blur-2xl transition-all cursor-pointer touch-target-44 ${
-                      isPrintMode 
+                      isLayoutComposerOpen 
                         ? 'bg-[#007AFF] text-white shadow-blue-500/30' 
                         : 'bg-white/85 dark:bg-[#1c1c1e]/85 text-slate-700 dark:text-slate-200 hover:bg-black/5 dark:hover:bg-white/10'
                     } active:scale-90`}
-                    title="Modo Impressão A4"
-                    aria-label="Modo Impressão A4"
+                    title="Compositor de Mapas / Impressão"
+                    aria-label="Compositor de Mapas / Impressão"
                   >
-                    <Printer className={`w-4 h-4 ${isPrintMode ? 'text-white' : 'text-orange-500'}`} />
+                    <Printer className={`w-4 h-4 ${isLayoutComposerOpen ? 'text-white' : 'text-orange-500'}`} />
                   </button>
                 )}
               </div>
@@ -5318,6 +5377,19 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
           }
           return controlsContent;
         })()}
+
+        {/* Compositor de Mapas (Fase 1) renderizado via portal no body para tela cheia e impressão limpa */}
+        {isLayoutComposerOpen && layoutSnapshot && typeof document !== 'undefined' && createPortal(
+          <LayoutComposer
+            isOpen={isLayoutComposerOpen}
+            onClose={() => setIsLayoutComposerOpen(false)}
+            initialSnapshot={layoutSnapshot}
+            onRequestMainMapSnapshot={captureMainMapSnapshot}
+            isDarkMode={isDarkMode}
+            isMobile={isMobile}
+          />,
+          document.body
+        )}
 
 
 

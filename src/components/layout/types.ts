@@ -1,0 +1,114 @@
+export type PaperPresetId = 'A4' | 'A3' | 'A5' | 'Carta' | 'Oficio' | 'Personalizado';
+export type PaperOrientation = 'portrait' | 'landscape';
+
+export interface PaperPreset {
+  id: PaperPresetId;
+  label: string;
+  widthMm: number;
+  heightMm: number;
+}
+
+export const PAPER_PRESETS: Record<Exclude<PaperPresetId, 'Personalizado'>, PaperPreset> = {
+  A4: { id: 'A4', label: 'A4 (210 × 297 mm)', widthMm: 210, heightMm: 297 },
+  A3: { id: 'A3', label: 'A3 (297 × 420 mm)', widthMm: 297, heightMm: 420 },
+  A5: { id: 'A5', label: 'A5 (148 × 210 mm)', widthMm: 148, heightMm: 210 },
+  Carta: { id: 'Carta', label: 'Carta (215,9 × 279,4 mm)', widthMm: 215.9, heightMm: 279.4 },
+  Oficio: { id: 'Oficio', label: 'Ofício (215,9 × 355,6 mm)', widthMm: 215.9, heightMm: 355.6 },
+};
+
+// Conversão padrão CSS/Impressão (96 DPI -> 1 polegada = 25.4 mm)
+export const MM_TO_PX = 96 / 25.4;
+
+export interface PaperMarginsMm {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface PageConfig {
+  preset: PaperPresetId;
+  orientation: PaperOrientation;
+  customWidthMm: number;
+  customHeightMm: number;
+  margins: PaperMarginsMm;
+}
+
+export function getPaperDimensionsMm(page: PageConfig): { widthMm: number; heightMm: number } {
+  const base =
+    page.preset === 'Personalizado'
+      ? { widthMm: Math.max(50, page.customWidthMm || 210), heightMm: Math.max(50, page.customHeightMm || 297) }
+      : PAPER_PRESETS[page.preset];
+
+  if (page.orientation === 'landscape') {
+    return {
+      widthMm: Math.max(base.widthMm, base.heightMm),
+      heightMm: Math.min(base.widthMm, base.heightMm),
+    };
+  }
+  return {
+    widthMm: Math.min(base.widthMm, base.heightMm),
+    heightMm: Math.max(base.widthMm, base.heightMm),
+  };
+}
+
+export interface LayoutLayerStyleSnapshot {
+  name: string;
+  geojson: any;
+  fillColor: string;
+  strokeColor: string;
+  strokeWeight: number;
+  fillOpacity: number;
+  isPointLayer: boolean;
+  visible: boolean;
+  order: number;
+}
+
+export interface MainMapSnapshot {
+  center: [number, number];
+  zoom: number;
+  basemap: string;
+  layers: LayoutLayerStyleSnapshot[];
+  capturedAt: number;
+}
+
+export type LayoutItemType =
+  | 'map-frame'
+  | 'title'
+  | 'text'
+  | 'legend'
+  | 'scale-bar'
+  | 'north-arrow'
+  | 'image'
+  | 'shape'
+  | 'frame'
+  | 'overview-map'
+  | 'attribute-table'
+  | 'stamp';
+
+export interface BaseLayoutItem {
+  id: string;
+  type: LayoutItemType;
+  name: string;
+  xMm: number;
+  yMm: number;
+  widthMm: number;
+  heightMm: number;
+  rotationDeg: number;
+  opacity: number;
+  visible: boolean;
+  locked: boolean;
+  zIndex: number;
+}
+
+export interface MapFrameLayoutItem extends BaseLayoutItem {
+  type: 'map-frame';
+  center: [number, number];
+  zoom: number;
+  basemap: string;
+  layers: LayoutLayerStyleSnapshot[];
+  borderColor?: string;
+  borderWidthMm?: number;
+}
+
+export type LayoutItem = MapFrameLayoutItem | BaseLayoutItem;
