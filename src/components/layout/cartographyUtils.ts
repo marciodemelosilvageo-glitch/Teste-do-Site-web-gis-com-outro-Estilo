@@ -1,4 +1,11 @@
-import { LayoutItem, MM_TO_PX } from './types';
+import {
+  LayoutItem,
+  MM_TO_PX,
+  MainMapSnapshot,
+  MapFrameLayoutItem,
+  PageConfig,
+  getPaperDimensionsMm,
+} from './types';
 
 /**
  * Calcula o denominador de escala numérica (1:X) em Web Mercator considerando
@@ -241,4 +248,126 @@ export function computeSmartSnap(
     yMm: Number(nextY.toFixed(2)),
     guides,
   };
+}
+
+/**
+ * Cria o quadro de mapa inicial ajustado exatamente à área útil (folha menos margens).
+ */
+export function createInitialMapFrame(
+  page: PageConfig,
+  snapshot: MainMapSnapshot
+): MapFrameLayoutItem {
+  const dims = getPaperDimensionsMm(page);
+  const contentW = Math.max(40, dims.widthMm - page.margins.left - page.margins.right);
+  const contentH = Math.max(40, dims.heightMm - page.margins.top - page.margins.bottom);
+
+  return {
+    id: 'map-frame-1',
+    type: 'map-frame',
+    name: 'Mapa Principal',
+    xMm: page.margins.left,
+    yMm: page.margins.top,
+    widthMm: Number(contentW.toFixed(2)),
+    heightMm: Number(contentH.toFixed(2)),
+    rotationDeg: 0,
+    opacity: 1,
+    visible: true,
+    locked: false,
+    zIndex: 1,
+    center: snapshot.center,
+    zoom: snapshot.zoom,
+    basemap: snapshot.basemap,
+    layers: snapshot.layers,
+    borderColor: '#0f172a',
+    borderWidthMm: 0.35,
+    grid: {
+      enabled: false,
+      system: 'deg',
+      intervalDeg: 0.05,
+      intervalMeters: 2000,
+      showLabels: true,
+      color: '#334155',
+    },
+  };
+}
+
+/**
+ * Reorganiza os itens quando orientação, preset de papel ou margens mudam:
+ * - map-frame, frame e shape esticam proporcionalmente à nova área útil;
+ * - demais itens mantêm tamanho e ancoram ao terço/borda mais próxima preservando distância às margens.
+ */
+export function reflowItemsForPageChange(
+  items: LayoutItem[],
+  oldPage: PageConfig,
+  newPage: PageConfig
+): LayoutItem[] {
+  const oldDims = getPaperDimensionsMm(oldPage);
+  const newDims = getPaperDimensionsMm(newPage);
+
+  const oldContentX = oldPage.margins.left;
+  const oldContentY = oldPage.margins.top;
+  const oldContentW = Math.max(20, oldDims.widthMm - oldPage.margins.left - oldPage.margins.right);
+  const oldContentH = Math.max(20, oldDims.heightMm - oldPage.margins.top - oldPage.margins.bottom);
+
+  const newContentX = newPage.margins.left;
+  const newContentY = newPage.margins.top;
+  const newContentW = Math.max(20, newDims.widthMm - newPage.margins.left - newPage.margins.right);
+  const newContentH = Math.max(20, newDims.heightMm - newPage.margins.top - newPage.margins.bottom);
+
+  const scaleX = newContentW / oldContentW;
+  const scaleY = newContentH / oldContentH;
+
+  return items.map((item) => {
+    if (item.type === 'map-frame' || item.type === 'frame' || item.type === 'shape') {
+      const nextX = newContentX + (item.xMm - oldContentX) * scaleX;
+      const nextY = newContentY + (item.yMm - oldContentY) * scaleY;
+      const nextW = Math.max(8, item.widthMm * scaleX);
+      const nextH = Math.max(6, item.heightMm * scaleY);
+      return {
+        ...item,
+        xMm: Number(Math.max(0, Math.min(newDims.widthMm - nextW, nextX)).toFixed(2)),
+        yMm: Number(Math.max(0, Math.min(newDims.heightMm - nextH, nextY)).toFixed(2)),
+        widthMm: Number(Math.min(newDims.widthMm, nextW).toFixed(2)),
+        heightMm: Number(Math.min(newDims.heightMm, nextH).toFixed(2)),
+      };
+    }
+
+    const nextW = Math.min(item.widthMm, Math.max(10, newDims.widthMm - 4));
+    const nextH = Math.min(item.heightMm, Math.max(6, newDims.heightMm - 4));
+
+    const itemCenterX = item.xMm + item.widthMm / 2;
+    const itemCenterY = item.yMm + item.heightMm / 2;
+
+    let nextX: number;
+    if (itemCenterX < oldDims.widthMm / 3) {
+      const distFromLeftMargin = item.xMm - oldPage.margins.left;
+      nextX = newPage.margins.left + distFromLeftMargin;
+    } else if (itemCenterX > (oldDims.widthMm * 2) / 3) {
+      const distFromRightMargin = (oldDims.widthMm - oldPage.margins.right) - (item.xMm + item.widthMm);
+      nextX = (newDims.widthMm - newPage.margins.right) - distFromRightMargin - nextW;
+    } else {
+      const relCenter = (itemCenterX - oldContentX) / oldContentW;
+      nextX = newContentX + relCenter * newContentW - nextW / 2;
+    }
+
+    let nextY: number;
+    if (itemCenterY < oldDims.heightMm / 3) {
+      const distFromTopMargin = item.yMm - oldPage.margins.top;
+      nextY = newPage.margins.top + distFromTopMargin;
+    } else if (itemCenterY > (oldDims.heightMm * 2) / 3) {
+      const distFromBottomMargin = (oldDims.heightMm - oldPage.margins.bottom) - (item.yMm + item.heightMm);
+      nextY = (newDims.heightMm - newPage.margins.bottom) - distFromBottomMargin - nextH;
+    } else {
+      const relCenter = (itemCenterY - oldContentY) / oldContentH;
+      nextY = newContentY + relCenter * newContentH - nextH / 2;
+    }
+
+    return {
+      ...item,
+      xMm: Number(Math.max(0, Math.min(newDims.widthMm - nextW, nextX)).toFixed(2)),
+      yMm: Number(Math.max(0, Math.min(newDims.heightMm - nextH, nextY)).toFixed(2)),
+      widthMm: Number(nextW.toFixed(2)),
+      heightMm: Number(nextH.toFixed(2)),
+    };
+  });
 }

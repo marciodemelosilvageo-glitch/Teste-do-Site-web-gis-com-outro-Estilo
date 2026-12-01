@@ -6,9 +6,10 @@ import { computeFrameLatLngBounds, latLngToUtm } from './cartographyUtils';
 
 interface MapFrameItemProps {
   item: MapFrameLayoutItem;
-  viewZoom: number;
+  viewZoom?: number;
   onUpdateFrameView: (center: [number, number], zoom: number) => void;
   onSyncFromMainMap: () => void;
+  onRegisterPrintMap?: (id: string, map: L.Map | null) => void;
 }
 
 function createIsolatedBasemapLayer(basemapId: string): L.TileLayer | null {
@@ -61,9 +62,9 @@ function createIsolatedBasemapLayer(basemapId: string): L.TileLayer | null {
 
 export const MapFrameItem: React.FC<MapFrameItemProps> = ({
   item,
-  viewZoom,
   onUpdateFrameView,
   onSyncFromMainMap,
+  onRegisterPrintMap,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -83,7 +84,8 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
       zoom: item.zoom,
       zoomControl: false,
       attributionControl: false,
-      preferCanvas: true,
+      preferCanvas: false,
+      fadeAnimation: false,
       zoomSnap: 0.25,
       zoomDelta: 0.5,
     });
@@ -91,6 +93,7 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
     const vectorGroup = L.layerGroup().addTo(map);
     vectorGroupRef.current = vectorGroup;
     mapInstanceRef.current = map;
+    onRegisterPrintMap?.(item.id, map);
 
     const handleMoveOrZoomEnd = () => {
       if (isInternalSyncRef.current) return;
@@ -112,6 +115,7 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
       ro.disconnect();
       map.off('moveend', handleMoveOrZoomEnd);
       map.off('zoomend', handleMoveOrZoomEnd);
+      onRegisterPrintMap?.(item.id, null);
       map.remove();
       mapInstanceRef.current = null;
       basemapLayerRef.current = null;
@@ -120,7 +124,7 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Reajusta tamanho quando o zoom da visualização do papel muda
+  // Reajusta tamanho quando as dimensões do quadro na folha mudam
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -128,7 +132,7 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
       map.invalidateSize({ pan: false });
     });
     return () => window.cancelAnimationFrame(id);
-  }, [viewZoom, item.widthMm, item.heightMm]);
+  }, [item.widthMm, item.heightMm]);
 
   // Habilita ou trava pan/zoom dentro do quadro
   useEffect(() => {

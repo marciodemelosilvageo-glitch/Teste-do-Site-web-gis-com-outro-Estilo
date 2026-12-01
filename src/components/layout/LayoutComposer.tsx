@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type L from 'leaflet';
 import { motion } from 'motion/react';
 import {
   ChevronLeft,
@@ -55,7 +56,12 @@ import {
   PaperPresetId,
   getPaperDimensionsMm,
 } from './types';
-import { SmartGuide, computeSmartSnap } from './cartographyUtils';
+import {
+  SmartGuide,
+  computeSmartSnap,
+  createInitialMapFrame,
+  reflowItemsForPageChange,
+} from './cartographyUtils';
 import { LayoutItemRenderer } from './LayoutItemRenderer';
 
 interface LayoutComposerProps {
@@ -97,74 +103,143 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
   const [isSpacePressed, setIsSpacePressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
 
+  const [hasChosenInitialSetup, setHasChosenInitialSetup] = useState(false);
+  const [isPreparingPrint, setIsPreparingPrint] = useState(false);
+
   const viewportRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const statusTimerRef = useRef<number | null>(null);
+  const printMapsRef = useRef<Map<string, L.Map>>(new Map());
 
   const paperDims = useMemo(() => getPaperDimensionsMm(page), [page]);
 
-  // Estado inicial dos itens (Quadro principal já posicionado nas margens)
-  const initialMapItem: MapFrameLayoutItem = {
-    id: 'map-frame-1',
-    type: 'map-frame',
-    name: 'Mapa Principal',
-    xMm: DEFAULT_PAGE.margins.left,
-    yMm: DEFAULT_PAGE.margins.top,
-    widthMm: 297 - DEFAULT_PAGE.margins.left - DEFAULT_PAGE.margins.right,
-    heightMm: 210 - DEFAULT_PAGE.margins.top - DEFAULT_PAGE.margins.bottom,
-    rotationDeg: 0,
-    opacity: 1,
-    visible: true,
-    locked: false,
-    zIndex: 1,
-    center: initialSnapshot.center,
-    zoom: initialSnapshot.zoom,
-    basemap: initialSnapshot.basemap,
-    layers: initialSnapshot.layers,
-    borderColor: '#0f172a',
-    borderWidthMm: 0.35,
-    grid: {
-      enabled: false,
-      system: 'deg',
-      intervalDeg: 0.05,
-      intervalMeters: 2000,
-      showLabels: true,
-      color: '#334155',
-    },
-  };
+  // Estado inicial dos itens (Quadro principal calculado pelas dimensões e margens da folha)
+  const initialMapItem = useMemo(
+    () => createInitialMapFrame(DEFAULT_PAGE, initialSnapshot),
+    [initialSnapshot]
+  );
 
   const [items, setItems] = useState<LayoutItem[]>([initialMapItem]);
   const [selectedIds, setSelectedIds] = useState<string[]>(['map-frame-1']);
   const [clipboard, setClipboard] = useState<LayoutItem[]>([]);
   const [smartGuides, setSmartGuides] = useState<SmartGuide[]>([]);
 
-  // Histórico Undo / Redo
-  const [history, setHistory] = useState<LayoutItem[][]>([[initialMapItem]]);
+  // Histórico Undo / Redo (guarda itens + página/orientação/margens)
+  const [history, setHistory] = useState<Array<{ items: LayoutItem[]; page: PageConfig }>>([
+    { items: [initialMapItem], page: DEFAULT_PAGE },
+  ]);
   const [historyIndex, setHistoryIndex] = useState<number>(0);
 
-  const commitItems = useCallback((nextItems: LayoutItem[]) => {
-    setItems(nextItems);
-    setHistory(prev => {
-      const sliced = prev.slice(0, historyIndex + 1);
-      const updated = [...sliced, nextItems].slice(-40);
-      setHistoryIndex(updated.length - 1);
-      return updated;
-    });
-  }, [historyIndex]);
+  const commitLayoutState = useCallback(
+    (nextItems: LayoutItem[], nextPage: PageConfig) => {
+      setItems(nextItems);
+      setPage(nextPage);
+      setHistory(prev => {
+        const sliced = prev.slice(0, historyIndex + 1);
+        const updated = [...sliced, { items: nextItems, page: nextPage }].slice(-40);
+        setHistoryIndex(updated.length - 1);
+        return updated;
+      });
+    },
+    [historyIndex]
+  );
+
+  const commitItems = useCallback(
+    (nextItems: LayoutItem[]) => {
+      commitLayoutState(nextItems, page);
+    },
+    [commitLayoutState, page]
+  );
+
+  const handlePageChange = useCallback(
+    (updater: (prev: PageConfig) => PageConfig) => {
+      const nextPage = updater(page);
+      const reflowed = reflowItemsForPageChange(items, page, nextPage);
+      commitLayoutState(reflowed, nextPage);
+    },
+    [items, page, commitLayoutState]
+  );
+
+  const handleConfirmInitialSetup = useCallback(() => {
+    const frame = createInitialMapFrame(page, initialSnapshot);
+    setItems([frame]);
+    setSelectedIds([frame.id]);
+    setHistory([{ items: [frame], page }]);
+    setHistoryIndex(0);
+    setHasChosenInitialSetup(true);
+  }, [page, initialSnapshot]);
+
+  const registerMapForPrint = useCallback((id: string, map: L.Map | null) => {
+    if (map) {
+      printMapsRef.current.set(id, map);
+    } else {
+      printMapsRef.current.delete(id);
+    }
+  }, []);
+
+  const handlePrint = useCallback(async () => {
+    if (isPreparingPrint) return;
+    setIsPreparingPrint(true);
+    try {
+      const maps = Array.from(printMapsRef.current.values());
+      const waitPromises: Promise<void>[] = [];
+
+      maps.forEach(map => {
+        (map.options as any).fadeAnimation = false;
+        map.invalidateSize({ pan: false });
+
+        map.eachLayer((layer: any) => {
+          if (typeof layer?.getTileUrl === 'function' && layer._loading) {
+            waitPromises.push(
+              new Promise<void>(resolve => {
+                let done = false;
+                const finish = () => {
+                  if (done) return;
+                  done = true;
+                  layer.off?.('load', finish);
+                  layer.off?.('tileerror', finish);
+                  resolve();
+                };
+                layer.once?.('load', finish);
+                layer.once?.('tileerror', finish);
+                window.setTimeout(finish, 4000);
+              })
+            );
+          }
+        });
+      });
+
+      if (waitPromises.length > 0) {
+        await Promise.race([
+          Promise.all(waitPromises),
+          new Promise<void>(resolve => window.setTimeout(resolve, 4000)),
+        ]);
+      }
+
+      await new Promise<void>(resolve =>
+        window.requestAnimationFrame(() => window.setTimeout(resolve, 120))
+      );
+      window.print();
+    } finally {
+      setIsPreparingPrint(false);
+    }
+  }, [isPreparingPrint]);
 
   const handleUndo = useCallback(() => {
     if (historyIndex <= 0) return;
     const nextIdx = historyIndex - 1;
     setHistoryIndex(nextIdx);
-    setItems(history[nextIdx]);
+    setItems(history[nextIdx].items);
+    setPage(history[nextIdx].page);
   }, [history, historyIndex]);
 
   const handleRedo = useCallback(() => {
     if (historyIndex >= history.length - 1) return;
     const nextIdx = historyIndex + 1;
     setHistoryIndex(nextIdx);
-    setItems(history[nextIdx]);
+    setItems(history[nextIdx].items);
+    setPage(history[nextIdx].page);
   }, [history, historyIndex]);
 
   const showInlineStatus = useCallback((msg: string) => {
@@ -908,8 +983,10 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
     );
   }
 
-  const sheetPxW = paperDims.widthMm * MM_TO_PX * viewZoom;
-  const sheetPxH = paperDims.heightMm * MM_TO_PX * viewZoom;
+  const rawSheetW = paperDims.widthMm * MM_TO_PX;
+  const rawSheetH = paperDims.heightMm * MM_TO_PX;
+  const sheetPxW = rawSheetW * viewZoom;
+  const sheetPxH = rawSheetH * viewZoom;
   const xTicks = Array.from({ length: Math.floor(paperDims.widthMm / 10) + 1 }, (_, i) => i * 10);
   const yTicks = Array.from({ length: Math.floor(paperDims.heightMm / 10) + 1 }, (_, i) => i * 10);
 
@@ -918,12 +995,16 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
       <style>{`
         @media print {
           @page { size: ${paperDims.widthMm}mm ${paperDims.heightMm}mm; margin: 0; }
+          html, body { margin: 0 !important; padding: 0 !important; width: ${paperDims.widthMm}mm !important; height: ${paperDims.heightMm}mm !important; overflow: hidden !important; }
           body > #root { display: none !important; }
           .print-hidden { display: none !important; }
-          .layout-composer-root { position: fixed !important; inset: 0 !important; background: white !important; padding: 0 !important; }
-          .layout-composer-viewport { overflow: visible !important; background: white !important; padding: 0 !important; }
-          .layout-composer-sheet-transform { transform: none !important; }
-          .layout-composer-sheet { width: ${paperDims.widthMm}mm !important; height: ${paperDims.heightMm}mm !important; box-shadow: none !important; border-radius: 0 !important; }
+          .layout-composer-root { position: fixed !important; inset: 0 !important; width: ${paperDims.widthMm}mm !important; height: ${paperDims.heightMm}mm !important; background: white !important; padding: 0 !important; margin: 0 !important; overflow: hidden !important; }
+          .layout-composer-viewport { overflow: hidden !important; background: white !important; padding: 0 !important; margin: 0 !important; display: block !important; width: ${paperDims.widthMm}mm !important; height: ${paperDims.heightMm}mm !important; }
+          .layout-composer-sheet-transform { transform: none !important; width: ${paperDims.widthMm}mm !important; height: ${paperDims.heightMm}mm !important; }
+          .layout-composer-scale-box { width: ${paperDims.widthMm}mm !important; height: ${paperDims.heightMm}mm !important; }
+          .layout-composer-scale-inner { transform: none !important; width: ${paperDims.widthMm}mm !important; height: ${paperDims.heightMm}mm !important; }
+          .layout-composer-sheet { width: ${paperDims.widthMm}mm !important; height: ${paperDims.heightMm}mm !important; box-shadow: none !important; border-radius: 0 !important; overflow: hidden !important; }
+          .layout-composer-sheet, .layout-composer-sheet * { print-color-adjust: exact !important; -webkit-print-color-adjust: exact !important; }
         }
       `}</style>
 
@@ -989,7 +1070,7 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <select
             value={page.preset}
-            onChange={(e) => setPage(prev => ({ ...prev, preset: e.target.value as PaperPresetId }))}
+            onChange={(e) => handlePageChange(prev => ({ ...prev, preset: e.target.value as PaperPresetId }))}
             aria-label="Tamanho do papel"
             className="bg-black/[0.04] dark:bg-white/[0.08] border border-black/10 dark:border-white/10 rounded-xl px-2 py-1 text-xs font-semibold outline-none cursor-pointer"
           >
@@ -1004,7 +1085,7 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
               <button
                 key={ori}
                 type="button"
-                onClick={() => setPage(prev => ({ ...prev, orientation: ori }))}
+                onClick={() => handlePageChange(prev => ({ ...prev, orientation: ori }))}
                 className={`px-2 py-0.5 rounded-lg text-[11px] font-bold cursor-pointer ${
                   page.orientation === ori ? 'bg-white dark:bg-[#2c2c2e] text-[#007AFF] shadow-xs' : 'text-slate-500'
                 }`}
@@ -1060,11 +1141,12 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
 
           <button
             type="button"
-            onClick={() => window.print()}
-            className="px-3 py-1.5 rounded-xl bg-[#007AFF] hover:bg-[#0066d6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            disabled={isPreparingPrint}
+            onClick={handlePrint}
+            className="px-3 py-1.5 rounded-xl bg-[#007AFF] hover:bg-[#0066d6] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Imprimir / PDF</span>
+            <span>{isPreparingPrint ? 'Preparando…' : 'Imprimir / PDF'}</span>
           </button>
         </div>
       </header>
@@ -1178,118 +1260,189 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
               </>
             )}
 
-            {/* Folha Branca Real em mm */}
+            {/* Folha Branca Real em tamanho 1:1 escalada via transform */}
             <div
-              className="layout-composer-sheet relative bg-white text-slate-900 shadow-[0_20px_60px_rgba(0,0,0,0.22)] rounded-[2px] overflow-hidden"
+              className="layout-composer-scale-box relative"
               style={{ width: `${sheetPxW}px`, height: `${sheetPxH}px` }}
-              onPointerDown={(e) => {
-                if (e.target === e.currentTarget) setSelectedIds([]);
-              }}
             >
-              {/* Guias de margem */}
-              {showMargins && (
+              <div
+                className="layout-composer-scale-inner"
+                style={{
+                  width: `${rawSheetW}px`,
+                  height: `${rawSheetH}px`,
+                  transform: `scale(${viewZoom})`,
+                  transformOrigin: 'top left',
+                }}
+              >
                 <div
-                  className="print-hidden absolute pointer-events-none border border-dashed border-[#007AFF]/35 z-40"
-                  style={{
-                    left: `${page.margins.left * MM_TO_PX * viewZoom}px`,
-                    top: `${page.margins.top * MM_TO_PX * viewZoom}px`,
-                    width: `${Math.max(0, paperDims.widthMm - page.margins.left - page.margins.right) * MM_TO_PX * viewZoom}px`,
-                    height: `${Math.max(0, paperDims.heightMm - page.margins.top - page.margins.bottom) * MM_TO_PX * viewZoom}px`,
+                  className="layout-composer-sheet relative bg-white text-slate-900 shadow-[0_20px_60px_rgba(0,0,0,0.22)] rounded-[2px] overflow-hidden"
+                  style={{ width: `${rawSheetW}px`, height: `${rawSheetH}px` }}
+                  onPointerDown={(e) => {
+                    if (e.target === e.currentTarget) setSelectedIds([]);
                   }}
-                />
-              )}
-
-              {/* Smart Guides */}
-              {smartGuides.map((g, idx) => (
-                <div
-                  key={idx}
-                  className="print-hidden absolute pointer-events-none bg-[#FF2D55] z-[999]"
-                  style={
-                    g.axis === 'x'
-                      ? { left: `${g.posMm * MM_TO_PX * viewZoom}px`, top: 0, bottom: 0, width: '1px' }
-                      : { top: `${g.posMm * MM_TO_PX * viewZoom}px`, left: 0, right: 0, height: '1px' }
-                  }
-                />
-              ))}
-
-              {/* Itens do Layout */}
-              {items
-                .filter(it => it.visible)
-                .sort((a, b) => a.zIndex - b.zIndex)
-                .map(item => {
-                  const isSel = selectedIds.includes(item.id);
-                  return (
+                >
+                  {/* Guias de margem */}
+                  {showMargins && (
                     <div
-                      key={item.id}
-                      onPointerDown={(e) => startItemDrag(e, item)}
-                      className={`absolute ${isSel ? 'ring-2 ring-[#007AFF] print:ring-0' : ''}`}
+                      className="print-hidden absolute pointer-events-none border border-dashed border-[#007AFF]/35 z-40"
                       style={{
-                        left: `${item.xMm * MM_TO_PX * viewZoom}px`,
-                        top: `${item.yMm * MM_TO_PX * viewZoom}px`,
-                        width: `${item.widthMm * MM_TO_PX * viewZoom}px`,
-                        height: `${item.heightMm * MM_TO_PX * viewZoom}px`,
-                        transform: item.rotationDeg ? `rotate(${item.rotationDeg}deg)` : undefined,
-                        zIndex: item.zIndex,
+                        left: `${page.margins.left * MM_TO_PX}px`,
+                        top: `${page.margins.top * MM_TO_PX}px`,
+                        width: `${Math.max(0, paperDims.widthMm - page.margins.left - page.margins.right) * MM_TO_PX}px`,
+                        height: `${Math.max(0, paperDims.heightMm - page.margins.top - page.margins.bottom) * MM_TO_PX}px`,
                       }}
-                    >
-                      <LayoutItemRenderer
-                        item={item}
-                        mainMapFrame={mainMapFrame}
-                        viewZoom={viewZoom}
-                        isSelected={isSel}
-                        onUpdateFrameView={(id, center, zoom) =>
-                          setItems(prev =>
-                            prev.map(p => (p.id === id && p.type === 'map-frame' ? { ...p, center, zoom } : p))
-                          )
-                        }
-                        onSyncFromMainMap={handleSyncFromMainMap}
-                        onInlineTextChange={(id, nextText) =>
-                          commitItems(
-                            items.map(p =>
-                              p.id === id && (p.type === 'title' || p.type === 'text') ? { ...p, text: nextText } : p
-                            )
-                          )
-                        }
-                      />
+                    />
+                  )}
 
-                      {/* Alças de Redimensionamento e Rotação */}
-                      {isSel && !item.locked && (
-                        <>
-                          {/* Alça de rotação */}
-                          <button
-                            type="button"
-                            onPointerDown={(e) => startItemRotate(e, item, (e.currentTarget as HTMLElement).parentElement)}
-                            className="print-hidden absolute -top-6 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-white border border-[#007AFF] text-[#007AFF] shadow flex items-center justify-center cursor-grab z-50"
-                            title="Girar item (Shift = 15°)"
-                          >
-                            <RotateCw className="w-3 h-3" />
-                          </button>
+                  {/* Smart Guides */}
+                  {smartGuides.map((g, idx) => (
+                    <div
+                      key={idx}
+                      className="print-hidden absolute pointer-events-none bg-[#FF2D55] z-[999]"
+                      style={
+                        g.axis === 'x'
+                          ? { left: `${g.posMm * MM_TO_PX}px`, top: 0, bottom: 0, width: `${1 / viewZoom}px` }
+                          : { top: `${g.posMm * MM_TO_PX}px`, left: 0, right: 0, height: `${1 / viewZoom}px` }
+                      }
+                    />
+                  ))}
 
-                          {(
-                            [
-                              { id: 'nw', cls: '-top-1.5 -left-1.5 cursor-nwse-resize' },
-                              { id: 'n', cls: '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
-                              { id: 'ne', cls: '-top-1.5 -right-1.5 cursor-nesw-resize' },
-                              { id: 'e', cls: 'top-1/2 -translate-y-1/2 -right-1.5 cursor-ew-resize' },
-                              { id: 'se', cls: '-bottom-1.5 -right-1.5 cursor-nwse-resize' },
-                              { id: 's', cls: '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
-                              { id: 'sw', cls: '-bottom-1.5 -left-1.5 cursor-nesw-resize' },
-                              { id: 'w', cls: 'top-1/2 -translate-y-1/2 -left-1.5 cursor-ew-resize' },
-                            ] as Array<{ id: ResizeHandle; cls: string }>
-                          ).map(h => (
-                            <div
-                              key={h.id}
-                              onPointerDown={(e) => startItemResize(e, item, h.id)}
-                              className={`print-hidden absolute w-3 h-3 rounded-full bg-white border-2 border-[#007AFF] shadow-sm z-50 ${h.cls}`}
-                            />
-                          ))}
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
+                  {/* Itens do Layout (1:1 em mm * MM_TO_PX) */}
+                  {items
+                    .filter(it => it.visible)
+                    .sort((a, b) => a.zIndex - b.zIndex)
+                    .map(item => {
+                      const isSel = selectedIds.includes(item.id);
+                      return (
+                        <div
+                          key={item.id}
+                          onPointerDown={(e) => startItemDrag(e, item)}
+                          className={`absolute ${isSel ? 'ring-2 ring-[#007AFF] print:ring-0' : ''}`}
+                          style={{
+                            left: `${item.xMm * MM_TO_PX}px`,
+                            top: `${item.yMm * MM_TO_PX}px`,
+                            width: `${item.widthMm * MM_TO_PX}px`,
+                            height: `${item.heightMm * MM_TO_PX}px`,
+                            transform: item.rotationDeg ? `rotate(${item.rotationDeg}deg)` : undefined,
+                            zIndex: item.zIndex,
+                          }}
+                        >
+                          <LayoutItemRenderer
+                            item={item}
+                            mainMapFrame={mainMapFrame}
+                            viewZoom={viewZoom}
+                            isSelected={isSel}
+                            onRegisterPrintMap={registerMapForPrint}
+                            onUpdateFrameView={(id, center, zoom) =>
+                              setItems(prev =>
+                                prev.map(p => (p.id === id && p.type === 'map-frame' ? { ...p, center, zoom } : p))
+                              )
+                            }
+                            onSyncFromMainMap={handleSyncFromMainMap}
+                            onInlineTextChange={(id, nextText) =>
+                              commitItems(
+                                items.map(p =>
+                                  p.id === id && (p.type === 'title' || p.type === 'text') ? { ...p, text: nextText } : p
+                                )
+                              )
+                            }
+                          />
+
+                          {/* Alças de Redimensionamento e Rotação */}
+                          {isSel && !item.locked && (
+                            <>
+                              {/* Alça de rotação */}
+                              <button
+                                type="button"
+                                onPointerDown={(e) => startItemRotate(e, item, (e.currentTarget as HTMLElement).parentElement)}
+                                className="print-hidden absolute -top-6 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-white border border-[#007AFF] text-[#007AFF] shadow flex items-center justify-center cursor-grab z-50"
+                                title="Girar item (Shift = 15°)"
+                              >
+                                <RotateCw className="w-3 h-3" />
+                              </button>
+
+                              {(
+                                [
+                                  { id: 'nw', cls: '-top-1.5 -left-1.5 cursor-nwse-resize' },
+                                  { id: 'n', cls: '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+                                  { id: 'ne', cls: '-top-1.5 -right-1.5 cursor-nesw-resize' },
+                                  { id: 'e', cls: 'top-1/2 -translate-y-1/2 -right-1.5 cursor-ew-resize' },
+                                  { id: 'se', cls: '-bottom-1.5 -right-1.5 cursor-nwse-resize' },
+                                  { id: 's', cls: '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+                                  { id: 'sw', cls: '-bottom-1.5 -left-1.5 cursor-nesw-resize' },
+                                  { id: 'w', cls: 'top-1/2 -translate-y-1/2 -left-1.5 cursor-ew-resize' },
+                                ] as Array<{ id: ResizeHandle; cls: string }>
+                              ).map(h => (
+                                <div
+                                  key={h.id}
+                                  onPointerDown={(e) => startItemResize(e, item, h.id)}
+                                  className={`print-hidden absolute w-3 h-3 rounded-full bg-white border-2 border-[#007AFF] shadow-sm z-50 ${h.cls}`}
+                                />
+                              ))}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
             </div>
           </div>
+
+          {/* Escolha inicial de Papel e Orientação ao abrir pela primeira vez */}
+          {!hasChosenInitialSetup && (
+            <div className="print-hidden absolute inset-0 z-50 flex items-center justify-center bg-slate-900/25 backdrop-blur-sm p-4">
+              <div className="w-full max-w-sm rounded-3xl bg-white/95 dark:bg-[#1c1c1e]/95 backdrop-blur-2xl border border-black/10 dark:border-white/10 shadow-2xl p-5 space-y-4">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">Configurar Prancha</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Escolha o tamanho do papel e a orientação inicial.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Papel</label>
+                  <select
+                    value={page.preset}
+                    onChange={(e) => setPage(prev => ({ ...prev, preset: e.target.value as PaperPresetId }))}
+                    className="w-full rounded-xl bg-black/[0.04] dark:bg-white/[0.08] border border-black/10 dark:border-white/10 px-3 py-2 text-xs font-semibold outline-none"
+                  >
+                    {Object.values(PAPER_PRESETS).map(p => (
+                      <option key={p.id} value={p.id} className="bg-white dark:bg-[#1c1c1e]">{p.label}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Orientação</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['landscape', 'portrait'] as PaperOrientation[]).map(ori => (
+                      <button
+                        key={ori}
+                        type="button"
+                        onClick={() => setPage(prev => ({ ...prev, orientation: ori }))}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                          page.orientation === ori
+                            ? 'bg-[#007AFF] text-white border-[#007AFF]'
+                            : 'bg-black/[0.03] dark:bg-white/[0.06] border-black/10 dark:border-white/10 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {ori === 'landscape' ? 'Paisagem' : 'Retrato'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleConfirmInitialSetup}
+                  className="w-full py-2.5 rounded-xl bg-[#007AFF] hover:bg-[#0066d6] text-white text-xs font-bold shadow-sm cursor-pointer"
+                >
+                  Criar Prancha
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="print-hidden absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-white/85 dark:bg-[#1c1c1e]/85 backdrop-blur-xl border border-black/10 dark:border-white/10 text-[11px] text-slate-600 dark:text-slate-300 shadow-sm pointer-events-none">
             {paperDims.widthMm} × {paperDims.heightMm} mm · Setas: mover (Shift: 5 mm) · Ctrl+Z/D/C/V · Espaço+Arrastar: mover folha

@@ -25,18 +25,19 @@ import { MapFrameItem } from './MapFrameItem';
 interface LayoutItemRendererProps {
   item: LayoutItem;
   mainMapFrame: MapFrameLayoutItem | undefined;
-  viewZoom: number;
+  viewZoom?: number;
   isSelected: boolean;
   onUpdateFrameView: (id: string, center: [number, number], zoom: number) => void;
   onSyncFromMainMap: (id: string) => void;
   onInlineTextChange: (id: string, nextText: string) => void;
+  onRegisterPrintMap?: (id: string, map: L.Map | null) => void;
 }
 
 const OverviewMapContent: React.FC<{
   item: OverviewMapLayoutItem;
   mainMapFrame: MapFrameLayoutItem | undefined;
-  viewZoom: number;
-}> = ({ item, mainMapFrame, viewZoom }) => {
+  onRegisterPrintMap?: (id: string, map: L.Map | null) => void;
+}> = ({ item, mainMapFrame, onRegisterPrintMap }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const rectRef = useRef<L.Rectangle | null>(null);
@@ -50,6 +51,7 @@ const OverviewMapContent: React.FC<{
       zoom,
       zoomControl: false,
       attributionControl: false,
+      fadeAnimation: false,
       dragging: false,
       scrollWheelZoom: false,
       doubleClickZoom: false,
@@ -61,12 +63,14 @@ const OverviewMapContent: React.FC<{
       subdomains: ['a', 'b', 'c', 'd'],
     }).addTo(map);
     mapRef.current = map;
+    onRegisterPrintMap?.(item.id, map);
 
     const ro = new ResizeObserver(() => map.invalidateSize({ pan: false }));
     ro.observe(containerRef.current);
 
     return () => {
       ro.disconnect();
+      onRegisterPrintMap?.(item.id, null);
       map.remove();
       mapRef.current = null;
       rectRef.current = null;
@@ -100,14 +104,14 @@ const OverviewMapContent: React.FC<{
         interactive: false,
       }).addTo(map);
     }
-  }, [mainMapFrame, item.zoomOffset, item.extentColor, viewZoom, item.widthMm, item.heightMm]);
+  }, [mainMapFrame, item.zoomOffset, item.extentColor, item.widthMm, item.heightMm]);
 
   return (
     <div className="relative w-full h-full bg-slate-100 overflow-hidden">
       <div ref={containerRef} className="w-full h-full pointer-events-none" />
       <span
         className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-white/85 text-[8px] font-bold text-slate-700 pointer-events-none"
-        style={{ fontSize: `${Math.max(7, 8 * viewZoom)}px` }}
+        style={{ fontSize: '8px' }}
       >
         Situação
       </span>
@@ -158,10 +162,10 @@ const NorthArrowSvg: React.FC<{ variant: NorthArrowLayoutItem['variant']; color:
 export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
   item,
   mainMapFrame,
-  viewZoom,
   onUpdateFrameView,
   onSyncFromMainMap,
   onInlineTextChange,
+  onRegisterPrintMap,
 }) => {
   const boxStyle: React.CSSProperties = {
     width: '100%',
@@ -170,9 +174,9 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
     backgroundColor: item.bgColor || 'transparent',
     border:
       item.borderWidthMm && item.borderWidthMm > 0
-        ? `${item.borderWidthMm * MM_TO_PX * viewZoom}px ${item.borderDash || 'solid'} ${item.borderColor || '#cbd5e1'}`
+        ? `${item.borderWidthMm * MM_TO_PX}px ${item.borderDash || 'solid'} ${item.borderColor || '#cbd5e1'}`
         : undefined,
-    borderRadius: item.borderRadiusMm ? `${item.borderRadiusMm * MM_TO_PX * viewZoom}px` : undefined,
+    borderRadius: item.borderRadiusMm ? `${item.borderRadiusMm * MM_TO_PX}px` : undefined,
     boxShadow: item.shadow ? '0 4px 16px rgba(0,0,0,0.12)' : undefined,
     overflow: 'hidden',
   };
@@ -187,16 +191,16 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
     return (
       <MapFrameItem
         item={item}
-        viewZoom={viewZoom}
         onUpdateFrameView={(c, z) => onUpdateFrameView(item.id, c, z)}
         onSyncFromMainMap={() => onSyncFromMainMap(item.id)}
+        onRegisterPrintMap={onRegisterPrintMap}
       />
     );
   }
 
   if (item.type === 'title' || item.type === 'text') {
     const tItem = item as TextBasedLayoutItem;
-    const pxFont = Math.max(7, (tItem.fontSizePt * 96) / 72 * viewZoom);
+    const pxFont = Math.max(7, (tItem.fontSizePt * 96) / 72);
     const weightMap: Record<TextBasedLayoutItem['fontWeight'], number> = {
       normal: 400,
       medium: 500,
@@ -208,7 +212,7 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
       <div
         style={{
           ...boxStyle,
-          padding: `${2 * MM_TO_PX * viewZoom}px`,
+          padding: `${2 * MM_TO_PX}px`,
           display: 'flex',
           alignItems: 'center',
           justifyContent:
@@ -243,17 +247,17 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
   if (item.type === 'legend') {
     const lItem = item as LegendLayoutItem;
     const layers = (mainMapFrame?.layers || []).filter(l => l.visible);
-    const pxFont = Math.max(7, (lItem.fontSizePt * 96) / 72 * viewZoom);
+    const pxFont = Math.max(7, (lItem.fontSizePt * 96) / 72);
     return (
-      <div style={{ ...boxStyle, padding: `${2.5 * MM_TO_PX * viewZoom}px` }}>
+      <div style={{ ...boxStyle, padding: `${2.5 * MM_TO_PX}px` }}>
         <div
           style={{
             fontSize: `${pxFont * 1.1}px`,
             fontWeight: 800,
             color: lItem.color || '#0f172a',
-            marginBottom: `${1.5 * MM_TO_PX * viewZoom}px`,
+            marginBottom: `${1.5 * MM_TO_PX}px`,
             borderBottom: `1px solid rgba(15,23,42,0.12)`,
-            paddingBottom: `${1 * MM_TO_PX * viewZoom}px`,
+            paddingBottom: `${1 * MM_TO_PX}px`,
           }}
         >
           {lItem.title || 'Legenda'}
@@ -265,7 +269,7 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
             style={{
               display: 'grid',
               gridTemplateColumns: lItem.columns === 2 ? 'repeat(2, minmax(0, 1fr))' : '1fr',
-              gap: `${1.2 * MM_TO_PX * viewZoom}px`,
+              gap: `${1.2 * MM_TO_PX}px`,
             }}
           >
             {layers.map(layer => (
@@ -274,8 +278,8 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
                   <span
                     className="shrink-0 rounded-full border border-slate-900/40"
                     style={{
-                      width: `${Math.max(6, 3 * MM_TO_PX * viewZoom)}px`,
-                      height: `${Math.max(6, 3 * MM_TO_PX * viewZoom)}px`,
+                      width: `${3 * MM_TO_PX}px`,
+                      height: `${3 * MM_TO_PX}px`,
                       backgroundColor: layer.fillColor,
                     }}
                   />
@@ -283,8 +287,8 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
                   <span
                     className="shrink-0 rounded-[2px]"
                     style={{
-                      width: `${Math.max(8, 4.5 * MM_TO_PX * viewZoom)}px`,
-                      height: `${Math.max(6, 2.8 * MM_TO_PX * viewZoom)}px`,
+                      width: `${4.5 * MM_TO_PX}px`,
+                      height: `${2.8 * MM_TO_PX}px`,
                       backgroundColor: layer.fillColor,
                       border: `1.5px solid ${layer.strokeColor}`,
                       opacity: Math.max(0.35, layer.fillOpacity),
@@ -318,20 +322,20 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
       sItem.unit,
       sItem.segments
     );
-    const barPx = computed.barWidthMm * MM_TO_PX * viewZoom;
+    const barPx = computed.barWidthMm * MM_TO_PX;
     const segCount = Math.max(2, computed.stepLabels.length - 1);
-    const pxFont = Math.max(7, (sItem.fontSizePt * 96) / 72 * viewZoom);
+    const pxFont = Math.max(7, (sItem.fontSizePt * 96) / 72);
 
     return (
       <div
         style={{
           ...boxStyle,
-          padding: `${1.5 * MM_TO_PX * viewZoom}px`,
+          padding: `${1.5 * MM_TO_PX}px`,
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'center',
           alignItems: 'center',
-          gap: `${1 * MM_TO_PX * viewZoom}px`,
+          gap: `${1 * MM_TO_PX}px`,
         }}
       >
         {sItem.style !== 'numeric' && (
@@ -339,7 +343,7 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
             <div
               className="flex w-full overflow-hidden border"
               style={{
-                height: `${Math.max(4, 2.2 * MM_TO_PX * viewZoom)}px`,
+                height: `${2.2 * MM_TO_PX}px`,
                 borderColor: sItem.color || '#0f172a',
               }}
             >
@@ -385,7 +389,7 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
   if (item.type === 'north-arrow') {
     const nItem = item as NorthArrowLayoutItem;
     return (
-      <div style={{ ...boxStyle, padding: `${1.5 * MM_TO_PX * viewZoom}px` }}>
+      <div style={{ ...boxStyle, padding: `${1.5 * MM_TO_PX}px` }}>
         <NorthArrowSvg variant={nItem.variant} color={nItem.color || '#0f172a'} />
       </div>
     );
@@ -411,7 +415,7 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
 
   if (item.type === 'shape') {
     const sh = item as ShapeLayoutItem;
-    const strokeW = Math.max(1, sh.strokeWidthMm * MM_TO_PX * viewZoom);
+    const strokeW = Math.max(1, sh.strokeWidthMm * MM_TO_PX);
     if (sh.shapeKind === 'ellipse') {
       return (
         <div
@@ -451,7 +455,7 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
           opacity: sh.opacity,
           backgroundColor: sh.fillColor,
           border: `${strokeW}px solid ${sh.strokeColor}`,
-          borderRadius: sh.borderRadiusMm ? `${sh.borderRadiusMm * MM_TO_PX * viewZoom}px` : undefined,
+          borderRadius: sh.borderRadiusMm ? `${sh.borderRadiusMm * MM_TO_PX}px` : undefined,
         }}
       />
     );
@@ -459,14 +463,14 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
 
   if (item.type === 'frame') {
     const fr = item as FrameLayoutItem;
-    const strokeW = Math.max(1, fr.strokeWidthMm * MM_TO_PX * viewZoom);
+    const strokeW = Math.max(1, fr.strokeWidthMm * MM_TO_PX);
     return (
       <div
         className="w-full h-full pointer-events-none"
         style={{
           opacity: fr.opacity,
           border: `${strokeW}px ${fr.doubleLine ? 'double' : 'solid'} ${fr.strokeColor}`,
-          borderRadius: fr.borderRadiusMm ? `${fr.borderRadiusMm * MM_TO_PX * viewZoom}px` : undefined,
+          borderRadius: fr.borderRadiusMm ? `${fr.borderRadiusMm * MM_TO_PX}px` : undefined,
         }}
       />
     );
@@ -478,7 +482,7 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
         <OverviewMapContent
           item={item as OverviewMapLayoutItem}
           mainMapFrame={mainMapFrame}
-          viewZoom={viewZoom}
+          onRegisterPrintMap={onRegisterPrintMap}
         />
       </div>
     );
@@ -490,10 +494,10 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
     const features = (targetLayer?.geojson?.features || []).slice(0, tItem.maxRows || 6);
     const sampleProps = features[0]?.properties || {};
     const cols = tItem.fields.length > 0 ? tItem.fields : Object.keys(sampleProps).slice(0, 4);
-    const pxFont = Math.max(6.5, (tItem.fontSizePt * 96) / 72 * viewZoom);
+    const pxFont = Math.max(6.5, (tItem.fontSizePt * 96) / 72);
 
     return (
-      <div style={{ ...boxStyle, padding: `${1.5 * MM_TO_PX * viewZoom}px`, fontSize: `${pxFont}px`, color: tItem.color }}>
+      <div style={{ ...boxStyle, padding: `${1.5 * MM_TO_PX}px`, fontSize: `${pxFont}px`, color: tItem.color }}>
         <div className="font-bold mb-1 truncate">
           {targetLayer ? targetLayer.name : 'Tabela de Atributos'}
         </div>
@@ -529,17 +533,17 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
 
   if (item.type === 'stamp') {
     const st = item as StampLayoutItem;
-    const pxFont = Math.max(6.5, (st.fontSizePt * 96) / 72 * viewZoom);
+    const pxFont = Math.max(6.5, (st.fontSizePt * 96) / 72);
     return (
       <div
         style={{
           ...boxStyle,
-          padding: `${2 * MM_TO_PX * viewZoom}px`,
+          padding: `${2 * MM_TO_PX}px`,
           fontSize: `${pxFont}px`,
           color: st.color || '#1e293b',
           display: 'grid',
           gridTemplateColumns: '1fr 1fr',
-          gap: `${0.8 * MM_TO_PX * viewZoom}px`,
+          gap: `${0.8 * MM_TO_PX}px`,
           alignContent: 'center',
         }}
       >
