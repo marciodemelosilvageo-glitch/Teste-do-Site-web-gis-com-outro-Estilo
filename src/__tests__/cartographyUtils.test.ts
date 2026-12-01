@@ -9,7 +9,11 @@ import {
   reflowItemsForPageChange,
   utmToLatLng,
 } from '../components/layout/cartographyUtils';
-import { LayoutItem, MainMapSnapshot, PageConfig } from '../components/layout/types';
+import {
+  rehydrateDraftWithSnapshot,
+  stripDraftForStorage,
+} from '../components/layout/layoutDraftStorage';
+import { LayoutDraft, LayoutItem, MainMapSnapshot, PageConfig } from '../components/layout/types';
 
 const SAMPLE_SNAPSHOT: MainMapSnapshot = {
   center: [-5.09, -42.8],
@@ -112,5 +116,82 @@ describe('Layout Composer Phase B Cartography Utilities', () => {
   test('formatDegreeCoord formats decimal and DMS coordinates', () => {
     assert.equal(formatDegreeCoord(-5.09, 'lat', 'decimal', 0.05), '5.090°S');
     assert.equal(formatDegreeCoord(-42.8, 'lng', 'dms', 0.05), '42°48\'00"W');
+  });
+});
+
+describe('Layout Composer Phase D Draft Storage Utilities', () => {
+  test('stripDraftForStorage removes geojson and rehydrateDraftWithSnapshot reattaches matching layers', () => {
+    const page: PageConfig = {
+      preset: 'A4',
+      orientation: 'landscape',
+      customWidthMm: 210,
+      customHeightMm: 297,
+      margins: { top: 10, right: 10, bottom: 10, left: 10 },
+    };
+    const snapshot: MainMapSnapshot = {
+      center: [-5.09, -42.8],
+      zoom: 12,
+      basemap: 'apple',
+      capturedAt: 1,
+      layers: [
+        {
+          name: 'Municipios',
+          geojson: { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: null }] },
+          fillColor: '#007AFF',
+          strokeColor: '#007AFF',
+          strokeWeight: 2,
+          fillOpacity: 0.1,
+          isPointLayer: false,
+          visible: true,
+          order: 0,
+        },
+      ],
+    };
+
+    const frame = createInitialMapFrame(page, snapshot);
+    frame.layers = [
+      ...frame.layers,
+      {
+        name: 'CamadaRemovida',
+        geojson: { type: 'FeatureCollection', features: [] },
+        fillColor: '#FF3B30',
+        strokeColor: '#FF3B30',
+        strokeWeight: 2,
+        fillOpacity: 0.2,
+        isPointLayer: false,
+        visible: true,
+        order: 1,
+      },
+    ];
+
+    const draft: LayoutDraft = {
+      title: 'Teste',
+      page,
+      items: [frame],
+      selectedIds: [frame.id],
+      viewZoom: 0.9,
+      canvasPan: { x: 10, y: -5 },
+      showRulers: true,
+      showMargins: true,
+      showPropertiesPanel: true,
+      snapGridMm: null,
+      hasChosenInitialSetup: true,
+      savedAt: 100,
+    };
+
+    const stripped = stripDraftForStorage(draft);
+    const strippedFrame = stripped.items[0];
+    assert.equal(strippedFrame.type, 'map-frame');
+    if (strippedFrame.type === 'map-frame') {
+      assert.equal(strippedFrame.layers[0].geojson, null);
+    }
+
+    const { draft: rehydrated, omittedLayers } = rehydrateDraftWithSnapshot(stripped, snapshot);
+    assert.deepEqual(omittedLayers, ['CamadaRemovida']);
+    const rehydratedFrame = rehydrated.items[0];
+    if (rehydratedFrame.type === 'map-frame') {
+      assert.equal(rehydratedFrame.layers.length, 1);
+      assert.ok(rehydratedFrame.layers[0].geojson);
+    }
   });
 });

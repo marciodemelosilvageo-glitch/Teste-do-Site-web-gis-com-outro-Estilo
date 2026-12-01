@@ -46,6 +46,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import {
+  LayoutDraft,
   LayoutItem,
   LayoutItemType,
   MM_TO_PX,
@@ -63,6 +64,7 @@ import {
   createInitialMapFrame,
   reflowItemsForPageChange,
 } from './cartographyUtils';
+import { MAX_LAYOUT_IMAGE_BYTES } from './layoutDraftStorage';
 import { LayoutItemRenderer } from './LayoutItemRenderer';
 import { LayoutPropertiesPanel } from './LayoutPropertiesPanel';
 
@@ -71,6 +73,10 @@ interface LayoutComposerProps {
   onClose: () => void;
   initialSnapshot: MainMapSnapshot;
   onRequestMainMapSnapshot: () => MainMapSnapshot;
+  initialDraft?: LayoutDraft | null;
+  omittedLayersNotice?: string[];
+  onDraftChange?: (draft: LayoutDraft) => void;
+  onDiscardDraft?: () => void;
   isDarkMode?: boolean;
   isMobile?: boolean;
 }
@@ -90,30 +96,45 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
   onClose,
   initialSnapshot,
   onRequestMainMapSnapshot,
+  initialDraft = null,
+  omittedLayersNotice = [],
+  onDraftChange,
+  onDiscardDraft,
   isDarkMode = false,
   isMobile = false,
 }) => {
-  const [layoutTitle, setLayoutTitle] = useState('Mapa Temático');
-  const [page, setPage] = useState<PageConfig>(DEFAULT_PAGE);
-  const [showRulers, setShowRulers] = useState(true);
-  const [showMargins, setShowMargins] = useState(true);
-  const [snapGridMm, setSnapGridMm] = useState<number | null>(null);
+  const [layoutTitle, setLayoutTitle] = useState(() => initialDraft?.title ?? 'Mapa Temático');
+  const [page, setPage] = useState<PageConfig>(() => initialDraft?.page ?? DEFAULT_PAGE);
+  const [showRulers, setShowRulers] = useState(() => initialDraft?.showRulers ?? true);
+  const [showMargins, setShowMargins] = useState(() => initialDraft?.showMargins ?? true);
+  const [snapGridMm, setSnapGridMm] = useState<number | null>(() => initialDraft?.snapGridMm ?? null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
-  const [viewZoom, setViewZoom] = useState(0.85);
-  const [canvasPan, setCanvasPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [viewZoom, setViewZoom] = useState(() => initialDraft?.viewZoom ?? 0.85);
+  const [canvasPan, setCanvasPan] = useState<{ x: number; y: number }>(
+    () => initialDraft?.canvasPan ?? { x: 0, y: 0 }
+  );
   const [isSpacePressed, setIsSpacePressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
 
-  const [hasChosenInitialSetup, setHasChosenInitialSetup] = useState(false);
+  const [hasChosenInitialSetup, setHasChosenInitialSetup] = useState(
+    () => initialDraft?.hasChosenInitialSetup ?? false
+  );
   const [isPreparingPrint, setIsPreparingPrint] = useState(false);
-  const [showPropertiesPanel, setShowPropertiesPanel] = useState(true);
+  const [showPropertiesPanel, setShowPropertiesPanel] = useState(
+    () => initialDraft?.showPropertiesPanel ?? true
+  );
+  const [isConfirmingNewBoard, setIsConfirmingNewBoard] = useState(false);
+  const [draftSavedAt, setDraftSavedAt] = useState<number | null>(
+    () => initialDraft?.savedAt ?? null
+  );
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const statusTimerRef = useRef<number | null>(null);
   const printMapsRef = useRef<Map<string, L.Map>>(new Map());
+  const draftDebounceRef = useRef<number | null>(null);
 
   const paperDims = useMemo(() => getPaperDimensionsMm(page), [page]);
 
@@ -123,14 +144,21 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
     [initialSnapshot]
   );
 
-  const [items, setItems] = useState<LayoutItem[]>([initialMapItem]);
-  const [selectedIds, setSelectedIds] = useState<string[]>(['map-frame-1']);
+  const [items, setItems] = useState<LayoutItem[]>(
+    () => (initialDraft?.items && initialDraft.items.length > 0 ? initialDraft.items : [initialMapItem])
+  );
+  const [selectedIds, setSelectedIds] = useState<string[]>(
+    () => initialDraft?.selectedIds ?? ['map-frame-1']
+  );
   const [clipboard, setClipboard] = useState<LayoutItem[]>([]);
   const [smartGuides, setSmartGuides] = useState<SmartGuide[]>([]);
 
-  // Histórico Undo / Redo (guarda itens + página/orientação/margens)
-  const [history, setHistory] = useState<Array<{ items: LayoutItem[]; page: PageConfig }>>([
-    { items: [initialMapItem], page: DEFAULT_PAGE },
+  // Histórico Undo / Redo (guarda itens + página/orientação/margens, somente em memória)
+  const [history, setHistory] = useState<Array<{ items: LayoutItem[]; page: PageConfig }>>(() => [
+    {
+      items: initialDraft?.items && initialDraft.items.length > 0 ? initialDraft.items : [initialMapItem],
+      page: initialDraft?.page ?? DEFAULT_PAGE,
+    },
   ]);
   const [historyIndex, setHistoryIndex] = useState<number>(0);
 
@@ -281,10 +309,76 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
   }, [paperDims.widthMm, paperDims.heightMm]);
 
   useEffect(() => {
-    if (!isOpen || isMobile) return;
+    if (!isOpen || isMobile || initialDraft) return;
     const id = window.requestAnimationFrame(handleFitToScreen);
     return () => window.cancelAnimationFrame(id);
-  }, [isOpen, isMobile, handleFitToScreen]);
+  }, [isOpen, isMobile, initialDraft, handleFitToScreen]);
+
+  useEffect(() => {
+    if (omittedLayersNotice && omittedLayersNotice.length > 0) {
+      showInlineStatus(`Camadas ausentes omitidas do rascunho: ${omittedLayersNotice.join(', ')}`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Persistir rascunho automaticamente com debounce curto
+  useEffect(() => {
+    if (!isOpen || isMobile || !hasChosenInitialSetup || !onDraftChange) return;
+    if (draftDebounceRef.current) window.clearTimeout(draftDebounceRef.current);
+    draftDebounceRef.current = window.setTimeout(() => {
+      const now = Date.now();
+      onDraftChange({
+        title: layoutTitle,
+        page,
+        items,
+        selectedIds,
+        viewZoom,
+        canvasPan,
+        showRulers,
+        showMargins,
+        showPropertiesPanel,
+        snapGridMm,
+        hasChosenInitialSetup,
+        savedAt: now,
+      });
+      setDraftSavedAt(now);
+    }, 300);
+
+    return () => {
+      if (draftDebounceRef.current) window.clearTimeout(draftDebounceRef.current);
+    };
+  }, [
+    isOpen,
+    isMobile,
+    hasChosenInitialSetup,
+    onDraftChange,
+    layoutTitle,
+    page,
+    items,
+    selectedIds,
+    viewZoom,
+    canvasPan,
+    showRulers,
+    showMargins,
+    showPropertiesPanel,
+    snapGridMm,
+  ]);
+
+  const handleConfirmDiscardDraft = useCallback(() => {
+    onDiscardDraft?.();
+    const freshFrame = createInitialMapFrame(DEFAULT_PAGE, initialSnapshot);
+    setLayoutTitle('Mapa Temático');
+    setPage(DEFAULT_PAGE);
+    setItems([freshFrame]);
+    setSelectedIds([freshFrame.id]);
+    setHistory([{ items: [freshFrame], page: DEFAULT_PAGE }]);
+    setHistoryIndex(0);
+    setCanvasPan({ x: 0, y: 0 });
+    setDraftSavedAt(null);
+    setIsConfirmingNewBoard(false);
+    setHasChosenInitialSetup(false);
+    showInlineStatus('Rascunho descartado. Nova prancha pronta.');
+  }, [onDiscardDraft, initialSnapshot, showInlineStatus]);
 
   // Drag / Resize / Rotate state refs
   const interactionRef = useRef<{
@@ -552,6 +646,11 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_LAYOUT_IMAGE_BYTES) {
+      showInlineStatus('Imagem muito grande (limite de 1,5 MB para salvar no rascunho).');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -1050,6 +1149,41 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
           <button type="button" disabled={historyIndex >= history.length - 1} onClick={handleRedo} className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 cursor-pointer" title="Refazer (Ctrl+Shift+Z)">
             <Redo2 className="w-4 h-4" />
           </button>
+
+          {draftSavedAt && (
+            <span className="hidden xl:inline-block text-[10px] font-medium text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 rounded-full bg-emerald-500/10">
+              Rascunho salvo
+            </span>
+          )}
+
+          {isConfirmingNewBoard ? (
+            <div className="flex items-center gap-1 px-2 py-0.5 rounded-xl bg-rose-500/10 border border-rose-500/30">
+              <span className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">Descartar?</span>
+              <button
+                type="button"
+                onClick={handleConfirmDiscardDraft}
+                className="px-1.5 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+              >
+                Sim
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsConfirmingNewBoard(false)}
+                className="px-1.5 py-0.5 rounded-lg bg-black/5 dark:bg-white/10 text-[10px] font-semibold cursor-pointer"
+              >
+                Não
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setIsConfirmingNewBoard(true)}
+              className="px-2 py-1 rounded-xl text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+              title="Descartar rascunho atual e iniciar uma nova prancha"
+            >
+              Nova prancha
+            </button>
+          )}
         </div>
 
         {/* Ferramentas de seleção / alinhamento */}

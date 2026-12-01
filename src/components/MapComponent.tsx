@@ -24,7 +24,13 @@ import { createCategoryPinIcon, detectCategoryFromData, getCategoryConfig } from
 import { MOBILE_Z_INDEX } from '../constants/mobileZIndex';
 import { MapLoadingIndicator } from './MapLoadingIndicator';
 import { LayoutComposer } from './layout/LayoutComposer';
-import { LayoutLayerStyleSnapshot, MainMapSnapshot } from './layout/types';
+import { LayoutDraft, LayoutLayerStyleSnapshot, MainMapSnapshot } from './layout/types';
+import {
+  clearLayoutDraftFromStorage,
+  loadLayoutDraftFromStorage,
+  rehydrateDraftWithSnapshot,
+  saveLayoutDraftToStorage,
+} from './layout/layoutDraftStorage';
 import { useFeatureAccess } from '../context/FeatureAccessContext';
 import { logActivity } from '../services/adminService';
 import { coerceGeoJsonFeatures } from '../attributeTypes';
@@ -1273,6 +1279,8 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
   
   const [isLayoutComposerOpen, setIsLayoutComposerOpen] = useState(false);
   const [layoutSnapshot, setLayoutSnapshot] = useState<MainMapSnapshot | null>(null);
+  const layoutDraftRef = useRef<LayoutDraft | null>(null);
+  const [layoutOmittedLayers, setLayoutOmittedLayers] = useState<string[]>([]);
 
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -1459,9 +1467,33 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
   }, [activeLayers, visibleLayers, layerOpacities, basemap]);
 
   const handleOpenLayoutComposer = useCallback(() => {
-    setLayoutSnapshot(captureMainMapSnapshot());
+    const snap = captureMainMapSnapshot();
+    setLayoutSnapshot(snap);
+    if (!layoutDraftRef.current) {
+      const stored = loadLayoutDraftFromStorage(userRole);
+      if (stored) {
+        const { draft, omittedLayers } = rehydrateDraftWithSnapshot(stored, snap);
+        layoutDraftRef.current = draft;
+        setLayoutOmittedLayers(omittedLayers);
+      } else {
+        setLayoutOmittedLayers([]);
+      }
+    } else {
+      setLayoutOmittedLayers([]);
+    }
     setIsLayoutComposerOpen(true);
-  }, [captureMainMapSnapshot]);
+  }, [captureMainMapSnapshot, userRole]);
+
+  const handleLayoutDraftChange = useCallback((draft: LayoutDraft) => {
+    layoutDraftRef.current = draft;
+    saveLayoutDraftToStorage(draft, userRole);
+  }, [userRole]);
+
+  const handleDiscardLayoutDraft = useCallback(() => {
+    layoutDraftRef.current = null;
+    setLayoutOmittedLayers([]);
+    clearLayoutDraftFromStorage(userRole);
+  }, [userRole]);
 
 
 
@@ -5632,6 +5664,10 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
             onClose={() => setIsLayoutComposerOpen(false)}
             initialSnapshot={layoutSnapshot}
             onRequestMainMapSnapshot={captureMainMapSnapshot}
+            initialDraft={layoutDraftRef.current}
+            omittedLayersNotice={layoutOmittedLayers}
+            onDraftChange={handleLayoutDraftChange}
+            onDiscardDraft={handleDiscardLayoutDraft}
             isDarkMode={isDarkMode}
             isMobile={isMobile}
           />,

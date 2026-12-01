@@ -262,3 +262,18 @@ export type LayoutItem =
   | OverviewMapLayoutItem
   | AttributeTableLayoutItem
   | StampLayoutItem;
+
+export interface LayoutDraft {
+  title: string;
+  page: PageConfig;
+  items: LayoutItem[];
+  selectedIds: string[];
+  viewZoom: number;
+  canvasPan: { x: number; y: number };
+  showRulers: boolean;
+  showMargins: boolean;
+  showPropertiesPanel: boolean;
+  snapGridMm: number | null;
+  hasChosenInitialSetup: boolean;
+  savedAt: number;
+}
