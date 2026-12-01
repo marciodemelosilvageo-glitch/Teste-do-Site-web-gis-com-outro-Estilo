@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
+import { propertyNames } from '../../data';
 import {
   AttributeTableLayoutItem,
   FrameLayoutItem,
@@ -7,6 +8,7 @@ import {
   LayoutItem,
   LegendLayoutItem,
   MM_TO_PX,
+  MainMapSnapshot,
   MapFrameLayoutItem,
   NorthArrowLayoutItem,
   OverviewMapLayoutItem,
@@ -27,11 +29,13 @@ interface LayoutItemRendererProps {
   item: LayoutItem;
   mainMapFrame: MapFrameLayoutItem | undefined;
   mapFrames?: MapFrameLayoutItem[];
+  snapshot?: MainMapSnapshot;
   viewZoom?: number;
   isSelected: boolean;
   onUpdateFrameView: (id: string, center: [number, number], zoom: number) => void;
   onSyncFromMainMap: (id: string) => void;
   onInlineTextChange: (id: string, nextText: string) => void;
+  onUpdateItem?: (id: string, updater: (item: LayoutItem) => LayoutItem) => void;
   onRegisterPrintMap?: (id: string, map: L.Map | null) => void;
 }
 
@@ -221,15 +225,37 @@ const NorthArrowSvg: React.FC<{ variant: NorthArrowLayoutItem['variant']; color:
   );
 };
 
+function extractFirstCoord(geom: any): [number, number] | null {
+  if (!geom || !geom.coordinates) return null;
+  const c = geom.coordinates;
+  if (typeof c[0] === 'number' && typeof c[1] === 'number') return [c[1], c[0]];
+  if (Array.isArray(c[0]) && typeof c[0][0] === 'number') return [c[0][1], c[0][0]];
+  if (Array.isArray(c[0]?.[0]) && typeof c[0][0][0] === 'number') return [c[0][0][1], c[0][0][0]];
+  if (Array.isArray(c[0]?.[0]?.[0]) && typeof c[0][0][0][0] === 'number') return [c[0][0][0][1], c[0][0][0][0]];
+  return null;
+}
+
 export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
   item,
   mainMapFrame,
   mapFrames,
+  snapshot,
   onUpdateFrameView,
   onSyncFromMainMap,
   onInlineTextChange,
+  onUpdateItem,
   onRegisterPrintMap,
 }) => {
+  const [isEditingText, setIsEditingText] = useState(false);
+  const [textDraft, setTextDraft] = useState('');
+  const [isEditingStamp, setIsEditingStamp] = useState(false);
+  const [stampDraft, setStampDraft] = useState<{
+    author: string;
+    source: string;
+    crs: string;
+    dateText: string;
+    customNote: string;
+  } | null>(null);
   const boxStyle: React.CSSProperties = {
     width: '100%',
     height: '100%',
@@ -283,34 +309,81 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
-          const edited = window.prompt('Editar texto:', tItem.text);
-          if (edited !== null) onInlineTextChange(item.id, edited);
+          setTextDraft(tItem.text);
+          setIsEditingText(true);
         }}
         title="Duplo clique para editar o texto"
       >
-        <div
-          style={{
-            fontFamily: tItem.fontFamily || 'system-ui, -apple-system, sans-serif',
-            fontSize: `${pxFont}px`,
-            fontWeight: weightMap[tItem.fontWeight] || 700,
-            color: tItem.color || '#0f172a',
-            textAlign: tItem.align || 'left',
-            lineHeight: 1.25,
-            width: '100%',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-          }}
-        >
-          {tItem.text}
-        </div>
+        {isEditingText ? (
+          <textarea
+            autoFocus
+            value={textDraft}
+            onPointerDown={(e) => e.stopPropagation()}
+            onChange={(e) => setTextDraft(e.target.value)}
+            onBlur={() => {
+              setIsEditingText(false);
+              if (textDraft !== tItem.text) onInlineTextChange(item.id, textDraft);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setIsEditingText(false);
+              } else if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                setIsEditingText(false);
+                if (textDraft !== tItem.text) onInlineTextChange(item.id, textDraft);
+              }
+            }}
+            className="w-full h-full bg-white/90 rounded outline-none ring-1 ring-[#007AFF] px-1 resize-none"
+            style={{
+              fontFamily: tItem.fontFamily || 'system-ui, -apple-system, sans-serif',
+              fontSize: `${pxFont}px`,
+              fontWeight: weightMap[tItem.fontWeight] || 700,
+              color: tItem.color || '#0f172a',
+              textAlign: tItem.align || 'left',
+              lineHeight: 1.25,
+            }}
+          />
+        ) : (
+          <div
+            style={{
+              fontFamily: tItem.fontFamily || 'system-ui, -apple-system, sans-serif',
+              fontSize: `${pxFont}px`,
+              fontWeight: weightMap[tItem.fontWeight] || 700,
+              color: tItem.color || '#0f172a',
+              textAlign: tItem.align || 'left',
+              lineHeight: 1.25,
+              width: '100%',
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+            }}
+          >
+            {tItem.text}
+          </div>
+        )}
       </div>
     );
   }
 
   if (item.type === 'legend') {
     const lItem = item as LegendLayoutItem;
-    const layers = (mainMapFrame?.layers || []).filter(l => l.visible);
+    const hiddenSet = new Set(lItem.hiddenLayers || []);
+    const visibleLayers = (mainMapFrame?.layers || []).filter(
+      l => l.visible && !hiddenSet.has(l.name)
+    );
+    const order = lItem.layerOrder || [];
+    const layers =
+      order.length > 0
+        ? [...visibleLayers].sort((a, b) => {
+            const ia = order.indexOf(a.name);
+            const ib = order.indexOf(b.name);
+            return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+          })
+        : visibleLayers;
+
     const pxFont = Math.max(7, (lItem.fontSizePt * 96) / 72);
+    const symW = (lItem.symbolSizeMm ?? 4.5) * MM_TO_PX;
+    const symH = Math.max(6, (lItem.symbolSizeMm ?? 4.5) * 0.62 * MM_TO_PX);
+
     return (
       <div style={{ ...boxStyle, padding: `${2.5 * MM_TO_PX}px` }}>
         <div
@@ -326,7 +399,7 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
           {lItem.title || 'Legenda'}
         </div>
         {layers.length === 0 ? (
-          <p style={{ fontSize: `${pxFont * 0.9}px`, color: '#64748b' }}>Sem camadas ativas</p>
+          <p style={{ fontSize: `${pxFont * 0.9}px`, color: '#64748b' }}>Sem camadas visíveis</p>
         ) : (
           <div
             style={{
@@ -341,8 +414,8 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
                   <span
                     className="shrink-0 rounded-full border border-slate-900/40"
                     style={{
-                      width: `${3 * MM_TO_PX}px`,
-                      height: `${3 * MM_TO_PX}px`,
+                      width: `${symH}px`,
+                      height: `${symH}px`,
                       backgroundColor: layer.fillColor,
                     }}
                   />
@@ -350,8 +423,8 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
                   <span
                     className="shrink-0 rounded-[2px]"
                     style={{
-                      width: `${4.5 * MM_TO_PX}px`,
-                      height: `${2.8 * MM_TO_PX}px`,
+                      width: `${symW}px`,
+                      height: `${symH}px`,
                       backgroundColor: layer.fillColor,
                       border: `1.5px solid ${layer.strokeColor}`,
                       opacity: Math.max(0.35, layer.fillOpacity),
@@ -557,10 +630,41 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
   if (item.type === 'attribute-table') {
     const tItem = item as AttributeTableLayoutItem;
     const targetLayer = mainMapFrame?.layers.find(l => l.name === tItem.layerName) || mainMapFrame?.layers[0];
-    const features = (targetLayer?.geojson?.features || []).slice(0, tItem.maxRows || 6);
+    const maxRows = tItem.maxRows || 6;
+    const sourceMode = tItem.recordSource || 'first';
+
+    let rawFeatures: any[] = [];
+    if (sourceMode === 'selected') {
+      const sel = snapshot?.selectedFeatures || [];
+      const filteredSel = tItem.layerName
+        ? sel.filter(s => s.sourceName === tItem.layerName)
+        : sel;
+      rawFeatures = (filteredSel.length > 0 ? filteredSel : sel).map(s => ({
+        properties: s.properties || {},
+        geometry: s.geometry,
+      }));
+    } else if (sourceMode === 'extent' && mainMapFrame) {
+      const b = computeFrameLatLngBounds(
+        mainMapFrame.center,
+        mainMapFrame.zoom,
+        mainMapFrame.widthMm,
+        mainMapFrame.heightMm
+      );
+      rawFeatures = (targetLayer?.geojson?.features || []).filter((f: any) => {
+        const pt = extractFirstCoord(f?.geometry);
+        if (!pt) return false;
+        return pt[0] >= b.south && pt[0] <= b.north && pt[1] >= b.west && pt[1] <= b.east;
+      });
+    } else {
+      rawFeatures = targetLayer?.geojson?.features || [];
+    }
+
+    const features = rawFeatures.slice(0, maxRows);
     const sampleProps = features[0]?.properties || {};
-    const cols = tItem.fields.length > 0 ? tItem.fields : Object.keys(sampleProps).slice(0, 4);
+    const defaultCols = Object.keys(sampleProps).filter(k => !k.startsWith('_')).slice(0, 4);
+    const cols = tItem.fields.length > 0 ? tItem.fields : defaultCols;
     const pxFont = Math.max(6.5, (tItem.fontSizePt * 96) / 72);
+    const isStriped = tItem.striped !== false;
 
     return (
       <div style={{ ...boxStyle, padding: `${1.5 * MM_TO_PX}px`, fontSize: `${pxFont}px`, color: tItem.color }}>
@@ -568,21 +672,30 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
           {targetLayer ? targetLayer.name : 'Tabela de Atributos'}
         </div>
         {features.length === 0 || cols.length === 0 ? (
-          <div className="text-slate-400">Sem registros na camada</div>
+          <div className="text-slate-400">
+            {sourceMode === 'selected'
+              ? 'Nenhuma feição selecionada no snapshot'
+              : sourceMode === 'extent'
+                ? 'Sem feições na extensão do quadro'
+                : 'Sem registros na camada'}
+          </div>
         ) : (
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="border-b border-slate-300 bg-slate-100">
                 {cols.map(c => (
                   <th key={c} className="px-1 py-0.5 font-bold truncate max-w-[60px]">
-                    {c}
+                    {tItem.columnLabels?.[c] || propertyNames[c] || c}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {features.map((f: any, idx: number) => (
-                <tr key={idx} className="border-b border-slate-200/70">
+                <tr
+                  key={idx}
+                  className={`border-b border-slate-200/70 ${isStriped && idx % 2 === 1 ? 'bg-slate-50' : ''}`}
+                >
                   {cols.map(c => (
                     <td key={c} className="px-1 py-0.5 truncate max-w-[60px]">
                       {String(f?.properties?.[c] ?? '—')}
@@ -600,8 +713,86 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
   if (item.type === 'stamp') {
     const st = item as StampLayoutItem;
     const pxFont = Math.max(6.5, (st.fontSizePt * 96) / 72);
+
+    if (isEditingStamp && stampDraft) {
+      return (
+        <div
+          style={{ ...boxStyle, padding: `${1.5 * MM_TO_PX}px`, fontSize: `${pxFont}px` }}
+          className="bg-white/95 grid grid-cols-2 gap-1 items-center"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <input
+            type="text"
+            value={stampDraft.author}
+            onChange={(e) => setStampDraft({ ...stampDraft, author: e.target.value })}
+            placeholder="Autor"
+            className="px-1 py-0.5 rounded border border-slate-300 text-[10px] outline-none focus:border-[#007AFF]"
+          />
+          <input
+            type="text"
+            value={stampDraft.dateText}
+            onChange={(e) => setStampDraft({ ...stampDraft, dateText: e.target.value })}
+            placeholder="Data"
+            className="px-1 py-0.5 rounded border border-slate-300 text-[10px] outline-none focus:border-[#007AFF]"
+          />
+          <input
+            type="text"
+            value={stampDraft.source}
+            onChange={(e) => setStampDraft({ ...stampDraft, source: e.target.value })}
+            placeholder="Fonte"
+            className="px-1 py-0.5 rounded border border-slate-300 text-[10px] outline-none focus:border-[#007AFF]"
+          />
+          <input
+            type="text"
+            value={stampDraft.crs}
+            onChange={(e) => setStampDraft({ ...stampDraft, crs: e.target.value })}
+            placeholder="SRC"
+            className="px-1 py-0.5 rounded border border-slate-300 text-[10px] outline-none focus:border-[#007AFF]"
+          />
+          <input
+            type="text"
+            value={stampDraft.customNote}
+            onChange={(e) => setStampDraft({ ...stampDraft, customNote: e.target.value })}
+            placeholder="Nota livre"
+            className="px-1 py-0.5 rounded border border-slate-300 text-[10px] outline-none focus:border-[#007AFF]"
+          />
+          <div className="flex justify-end gap-1">
+            <button
+              type="button"
+              onClick={() => setIsEditingStamp(false)}
+              className="px-1.5 py-0.5 rounded bg-slate-100 text-[9px] font-semibold cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateItem?.(st.id, prev => ({ ...prev, ...stampDraft }));
+                setIsEditingStamp(false);
+              }}
+              className="px-1.5 py-0.5 rounded bg-[#007AFF] text-white text-[9px] font-semibold cursor-pointer"
+            >
+              Salvar
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          setStampDraft({
+            author: st.author,
+            source: st.source,
+            crs: st.crs,
+            dateText: st.dateText,
+            customNote: st.customNote,
+          });
+          setIsEditingStamp(true);
+        }}
+        title="Duplo clique para editar o carimbo"
         style={{
           ...boxStyle,
           padding: `${2 * MM_TO_PX}px`,
@@ -620,6 +811,11 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
         {st.showAutoScale && (
           <div><strong>Escala:</strong> 1 : {scaleDenom.toLocaleString('pt-BR')}</div>
         )}
+        {(st.extraRows || []).map((row, idx) => (
+          <div key={idx} className="truncate">
+            <strong>{row.label}:</strong> {row.value}
+          </div>
+        ))}
         {st.customNote && <div className="col-span-2 truncate">{st.customNote}</div>}
       </div>
     );

@@ -75,11 +75,20 @@ export interface LayoutLayerStyleSnapshot {
   symbology?: LayerSymbologyConfig;
 }
 
+export interface SnapshotSelectedFeature {
+  id: string;
+  name: string;
+  sourceName: string;
+  properties: Record<string, any>;
+  geometry?: any;
+}
+
 export interface MainMapSnapshot {
   center: [number, number];
   zoom: number;
   basemap: string;
   layers: LayoutLayerStyleSnapshot[];
+  selectedFeatures?: SnapshotSelectedFeature[];
   capturedAt: number;
 }
 
@@ -159,6 +168,9 @@ export interface LegendLayoutItem extends BaseLayoutItem {
   fontSizePt: number;
   color: string;
   customLabels: Record<string, string>;
+  hiddenLayers?: string[];
+  layerOrder?: string[];
+  symbolSizeMm?: number;
 }
 
 export interface ScaleBarLayoutItem extends BaseLayoutItem {
@@ -212,9 +224,17 @@ export interface AttributeTableLayoutItem extends BaseLayoutItem {
   type: 'attribute-table';
   layerName: string;
   fields: string[];
+  columnLabels?: Record<string, string>;
   maxRows: number;
   fontSizePt: number;
   color: string;
+  striped?: boolean;
+  recordSource?: 'first' | 'extent' | 'selected';
+}
+
+export interface StampExtraRow {
+  label: string;
+  value: string;
 }
 
 export interface StampLayoutItem extends BaseLayoutItem {
@@ -225,6 +245,7 @@ export interface StampLayoutItem extends BaseLayoutItem {
   dateText: string;
   showAutoScale: boolean;
   customNote: string;
+  extraRows?: StampExtraRow[];
   fontSizePt: number;
   color: string;
 }

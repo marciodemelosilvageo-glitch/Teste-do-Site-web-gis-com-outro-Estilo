@@ -1438,11 +1438,22 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
       })
       .filter(l => l.geojson !== null);
 
+    const selectedFeaturesSnap = (selectedFeaturesRef.current || []).map(sf => ({
+      id: sf.id,
+      name: sf.name,
+      sourceName: sf.sourceName,
+      properties: sf.properties || {},
+      geometry: typeof (sf.layer as any)?.toGeoJSON === 'function'
+        ? (sf.layer as any).toGeoJSON()?.geometry
+        : (sf.layer as any)?.feature?.geometry,
+    }));
+
     return {
       center: [centerObj.lat, centerObj.lng],
       zoom,
       basemap,
       layers,
+      selectedFeatures: selectedFeaturesSnap,
       capturedAt: Date.now(),
     };
   }, [activeLayers, visibleLayers, layerOpacities, basemap]);

@@ -43,6 +43,7 @@ import {
   Ungroup,
   Magnet,
   RotateCw,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   LayoutItem,
@@ -63,6 +64,7 @@ import {
   reflowItemsForPageChange,
 } from './cartographyUtils';
 import { LayoutItemRenderer } from './LayoutItemRenderer';
+import { LayoutPropertiesPanel } from './LayoutPropertiesPanel';
 
 interface LayoutComposerProps {
   isOpen: boolean;
@@ -105,6 +107,7 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
 
   const [hasChosenInitialSetup, setHasChosenInitialSetup] = useState(false);
   const [isPreparingPrint, setIsPreparingPrint] = useState(false);
+  const [showPropertiesPanel, setShowPropertiesPanel] = useState(true);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1149,6 +1152,15 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
 
           <button
             type="button"
+            onClick={() => setShowPropertiesPanel(prev => !prev)}
+            className={`p-1.5 rounded-xl border cursor-pointer ${showPropertiesPanel ? 'bg-[#007AFF]/10 text-[#007AFF] border-[#007AFF]/30' : 'border-transparent text-slate-500'}`}
+            title="Painel de Propriedades"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
             disabled={isPreparingPrint}
             onClick={handlePrint}
             className="px-3 py-1.5 rounded-xl bg-[#007AFF] hover:bg-[#0066d6] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
@@ -1339,9 +1351,13 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
                             item={item}
                             mainMapFrame={mainMapFrame}
                             mapFrames={mapFrames}
+                            snapshot={initialSnapshot}
                             viewZoom={viewZoom}
                             isSelected={isSel}
                             onRegisterPrintMap={registerMapForPrint}
+                            onUpdateItem={(id, updater) =>
+                              commitItems(items.map(p => (p.id === id ? updater(p) : p)))
+                            }
                             onUpdateFrameView={(id, center, zoom) =>
                               setItems(prev =>
                                 prev.map(p => (p.id === id && p.type === 'map-frame' ? { ...p, center, zoom } : p))
@@ -1457,6 +1473,19 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
             {paperDims.widthMm} × {paperDims.heightMm} mm · Setas: mover (Shift: 5 mm) · Ctrl+Z/D/C/V · Espaço+Arrastar: mover folha
           </div>
         </div>
+
+        {/* Painel de Propriedades (Direita) */}
+        {showPropertiesPanel && (
+          <LayoutPropertiesPanel
+            selectedItems={selectedItems}
+            mapFrames={mapFrames}
+            mainMapFrame={mainMapFrame}
+            snapshot={initialSnapshot}
+            onChangeItem={(id, updater) =>
+              commitItems(items.map(p => (p.id === id ? updater(p) : p)))
+            }
+          />
+        )}
       </div>
     </div>
   );
