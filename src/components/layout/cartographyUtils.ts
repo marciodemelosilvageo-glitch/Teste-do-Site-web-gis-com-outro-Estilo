@@ -74,7 +74,11 @@ export function computeNiceScaleBar(
 /**
  * Converte latitude/longitude WGS84 para coordenadas UTM aproximadas (metros).
  */
-export function latLngToUtm(lat: number, lng: number): { zone: number; hemisphere: 'N' | 'S'; easting: number; northing: number } {
+export function latLngToUtm(
+  lat: number,
+  lng: number,
+  overrideZone?: number
+): { zone: number; hemisphere: 'N' | 'S'; easting: number; northing: number } {
   const a = 6378137.0;
   const eccSquared = 0.00669438;
   const k0 = 0.9996;
@@ -82,7 +86,7 @@ export function latLngToUtm(lat: number, lng: number): { zone: number; hemispher
   const latRad = (lat * Math.PI) / 180;
   const lngRad = (lng * Math.PI) / 180;
 
-  const zone = Math.floor((lng + 180) / 6) + 1;
+  const zone = overrideZone ?? Math.floor((lng + 180) / 6) + 1;
   const longOrigin = (zone - 1) * 6 - 180 + 3;
   const longOriginRad = (longOrigin * Math.PI) / 180;
 
@@ -120,6 +124,151 @@ export function latLngToUtm(lat: number, lng: number): { zone: number; hemispher
   if (lat < 0) northing += 10000000.0;
 
   return { zone, hemisphere, easting: Math.round(easting), northing: Math.round(northing) };
+}
+
+/**
+ * Converte coordenadas UTM (WGS84, metros) para latitude/longitude em graus decimais.
+ */
+export function utmToLatLng(
+  easting: number,
+  northing: number,
+  zone: number,
+  hemisphere: 'N' | 'S'
+): { lat: number; lng: number } {
+  const a = 6378137.0;
+  const eccSquared = 0.00669438;
+  const k0 = 0.9996;
+  const eccPrimeSquared = eccSquared / (1 - eccSquared);
+  const e1 = (1 - Math.sqrt(1 - eccSquared)) / (1 + Math.sqrt(1 - eccSquared));
+
+  const x = easting - 500000.0;
+  const y = hemisphere === 'S' ? northing - 10000000.0 : northing;
+
+  const longOrigin = (zone - 1) * 6 - 180 + 3;
+  const M = y / k0;
+  const mu =
+    M /
+    (a *
+      (1 -
+        eccSquared / 4 -
+        (3 * eccSquared * eccSquared) / 64 -
+        (5 * Math.pow(eccSquared, 3)) / 256));
+
+  const phi1Rad =
+    mu +
+    ((3 * e1) / 2 - (27 * Math.pow(e1, 3)) / 32) * Math.sin(2 * mu) +
+    ((21 * e1 * e1) / 16 - (55 * Math.pow(e1, 4)) / 32) * Math.sin(4 * mu) +
+    ((151 * Math.pow(e1, 3)) / 96) * Math.sin(6 * mu) +
+    ((1097 * Math.pow(e1, 4)) / 512) * Math.sin(8 * mu);
+
+  const N1 = a / Math.sqrt(1 - eccSquared * Math.sin(phi1Rad) * Math.sin(phi1Rad));
+  const T1 = Math.tan(phi1Rad) * Math.tan(phi1Rad);
+  const C1 = eccPrimeSquared * Math.cos(phi1Rad) * Math.cos(phi1Rad);
+  const R1 =
+    (a * (1 - eccSquared)) /
+    Math.pow(1 - eccSquared * Math.sin(phi1Rad) * Math.sin(phi1Rad), 1.5);
+  const D = x / (N1 * k0);
+
+  const latRad =
+    phi1Rad -
+    ((N1 * Math.tan(phi1Rad)) / R1) *
+      ((D * D) / 2 -
+        ((5 + 3 * T1 + 10 * C1 - 4 * C1 * C1 - 9 * eccPrimeSquared) * Math.pow(D, 4)) / 24 +
+        ((61 + 90 * T1 + 298 * C1 + 45 * T1 * T1 - 252 * eccPrimeSquared - 3 * C1 * C1) *
+          Math.pow(D, 6)) /
+          720);
+
+  const lngRad =
+    (D -
+      ((1 + 2 * T1 + C1) * Math.pow(D, 3)) / 6 +
+      ((5 - 2 * C1 + 28 * T1 - 3 * C1 * C1 + 8 * eccPrimeSquared + 24 * T1 * T1) *
+        Math.pow(D, 5)) /
+        120) /
+    Math.cos(phi1Rad);
+
+  return {
+    lat: (latRad * 180) / Math.PI,
+    lng: longOrigin + (lngRad * 180) / Math.PI,
+  };
+}
+
+const NICE_DEGREE_STEPS = [
+  0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.025, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 15, 30,
+];
+
+const NICE_METER_STEPS = [
+  50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000, 25000, 50000, 100000, 200000, 500000,
+];
+
+/**
+ * Escolhe um intervalo "bonito" em graus para produzir aproximadamente 3 a 6 divisões.
+ */
+export function pickNiceDegreeInterval(spanDeg: number, targetDivisions = 4.5): number {
+  const safeSpan = Math.max(0.0005, Math.abs(spanDeg));
+  const raw = safeSpan / targetDivisions;
+  let best = NICE_DEGREE_STEPS[0];
+  let bestDiff = Math.abs(best - raw);
+  for (const step of NICE_DEGREE_STEPS) {
+    const count = safeSpan / step;
+    if (count >= 3 && count <= 6.5) {
+      return step;
+    }
+    const diff = Math.abs(step - raw);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = step;
+    }
+  }
+  return best;
+}
+
+/**
+ * Escolhe um intervalo "bonito" em metros (UTM) para produzir aproximadamente 3 a 6 divisões.
+ */
+export function pickNiceMeterInterval(spanMeters: number, targetDivisions = 4.5): number {
+  const safeSpan = Math.max(100, Math.abs(spanMeters));
+  const raw = safeSpan / targetDivisions;
+  let best = NICE_METER_STEPS[0];
+  let bestDiff = Math.abs(best - raw);
+  for (const step of NICE_METER_STEPS) {
+    const count = safeSpan / step;
+    if (count >= 3 && count <= 6.5) {
+      return step;
+    }
+    const diff = Math.abs(step - raw);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = step;
+    }
+  }
+  return best;
+}
+
+/**
+ * Formata coordenada geográfica em graus decimais ou GMS (graus, minutos, segundos).
+ */
+export function formatDegreeCoord(
+  value: number,
+  axis: 'lat' | 'lng',
+  format: 'decimal' | 'dms' = 'decimal',
+  intervalDeg = 0.05
+): string {
+  const hemi = axis === 'lat' ? (value >= 0 ? 'N' : 'S') : value >= 0 ? 'E' : 'W';
+  const abs = Math.abs(value);
+
+  if (format === 'dms') {
+    const totalSec = Math.round(abs * 3600);
+    const deg = Math.floor(totalSec / 3600);
+    const rem = totalSec % 3600;
+    const min = Math.floor(rem / 60);
+    const sec = rem % 60;
+    const minStr = String(min).padStart(2, '0');
+    const secStr = String(sec).padStart(2, '0');
+    return `${deg}°${minStr}'${secStr}"${hemi}`;
+  }
+
+  const decimals = intervalDeg >= 1 ? 1 : intervalDeg >= 0.1 ? 2 : intervalDeg >= 0.01 ? 3 : 4;
+  return `${abs.toFixed(decimals)}°${hemi}`;
 }
 
 /**

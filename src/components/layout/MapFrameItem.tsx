@@ -2,7 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import { RefreshCw, Plus, Minus, Lock, Unlock } from 'lucide-react';
 import { LayoutLayerStyleSnapshot, MapFrameLayoutItem } from './types';
-import { computeFrameLatLngBounds, latLngToUtm } from './cartographyUtils';
+import {
+  formatDegreeCoord,
+  latLngToUtm,
+  pickNiceDegreeInterval,
+  pickNiceMeterInterval,
+  utmToLatLng,
+} from './cartographyUtils';
+import { createIsolatedBasemapLayer } from './basemapUtils';
 
 interface MapFrameItemProps {
   item: MapFrameLayoutItem;
@@ -10,54 +17,6 @@ interface MapFrameItemProps {
   onUpdateFrameView: (center: [number, number], zoom: number) => void;
   onSyncFromMainMap: () => void;
   onRegisterPrintMap?: (id: string, map: L.Map | null) => void;
-}
-
-function createIsolatedBasemapLayer(basemapId: string): L.TileLayer | null {
-  if (!basemapId || basemapId === 'none') return null;
-
-  const CARTO_API_KEY = (import.meta as any).env?.VITE_CARTO_KEY || 'cb1_26l5_1_d7bcaa768a4e7a1dfcb1948d';
-
-  switch (basemapId) {
-    case 'appleDark':
-      return L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=${CARTO_API_KEY}`, {
-        maxZoom: 20,
-        subdomains: ['a', 'b', 'c', 'd'],
-        crossOrigin: 'anonymous',
-      });
-    case 'googleHybrid':
-      return L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
-        maxZoom: 20,
-        subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
-      });
-    case 'googleSat':
-      return L.tileLayer('https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
-        maxZoom: 20,
-        subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
-      });
-    case 'osm':
-      return L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        crossOrigin: 'anonymous',
-      });
-    case 'esri':
-      return L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-        maxZoom: 19,
-        crossOrigin: 'anonymous',
-      });
-    case 'carto':
-      return L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png?key=${CARTO_API_KEY}`, {
-        maxZoom: 20,
-        subdomains: ['a', 'b', 'c', 'd'],
-        crossOrigin: 'anonymous',
-      });
-    case 'apple':
-    default:
-      return L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${CARTO_API_KEY}`, {
-        maxZoom: 20,
-        subdomains: ['a', 'b', 'c', 'd'],
-        crossOrigin: 'anonymous',
-      });
-  }
 }
 
 export const MapFrameItem: React.FC<MapFrameItemProps> = ({
@@ -74,6 +33,7 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
 
   const [isInteractive, setIsInteractive] = useState(true);
   const [frameZoom, setFrameZoom] = useState(item.zoom);
+  const [gridTick, setGridTick] = useState(0);
 
   // Inicializa instância Leaflet totalmente independente do mapa principal
   useEffect(() => {
@@ -95,24 +55,36 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
     mapInstanceRef.current = map;
     onRegisterPrintMap?.(item.id, map);
 
+    const handleLiveGridRefresh = () => {
+      setGridTick(t => t + 1);
+    };
+
     const handleMoveOrZoomEnd = () => {
       if (isInternalSyncRef.current) return;
       const c = map.getCenter();
       const z = map.getZoom();
       setFrameZoom(z);
+      setGridTick(t => t + 1);
       onUpdateFrameView([c.lat, c.lng], z);
     };
 
+    map.on('move', handleLiveGridRefresh);
+    map.on('zoom', handleLiveGridRefresh);
+    map.on('resize', handleLiveGridRefresh);
     map.on('moveend', handleMoveOrZoomEnd);
     map.on('zoomend', handleMoveOrZoomEnd);
 
     const ro = new ResizeObserver(() => {
       map.invalidateSize({ pan: false });
+      setGridTick(t => t + 1);
     });
     ro.observe(containerRef.current);
 
     return () => {
       ro.disconnect();
+      map.off('move', handleLiveGridRefresh);
+      map.off('zoom', handleLiveGridRefresh);
+      map.off('resize', handleLiveGridRefresh);
       map.off('moveend', handleMoveOrZoomEnd);
       map.off('zoomend', handleMoveOrZoomEnd);
       onRegisterPrintMap?.(item.id, null);
@@ -124,15 +96,18 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Reajusta tamanho quando as dimensões do quadro na folha mudam
+  const neatlinePx = item.grid?.enabled && item.grid?.showLabels !== false ? 26 : 0;
+
+  // Reajusta tamanho quando as dimensões do quadro ou faixa de rótulos (neatline) mudam
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
     const id = window.requestAnimationFrame(() => {
       map.invalidateSize({ pan: false });
+      setGridTick(t => t + 1);
     });
     return () => window.cancelAnimationFrame(id);
-  }, [item.widthMm, item.heightMm]);
+  }, [item.widthMm, item.heightMm, neatlinePx]);
 
   // Habilita ou trava pan/zoom dentro do quadro
   useEffect(() => {
@@ -225,39 +200,234 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
 
   const gridOverlay = useMemo(() => {
     const grid = item.grid;
-    if (!grid?.enabled) return null;
+    const map = mapInstanceRef.current;
+    const container = containerRef.current;
+    if (!grid?.enabled || !map || !container) return null;
 
-    const bounds = computeFrameLatLngBounds(item.center, frameZoom, item.widthMm, item.heightMm);
-    const step = grid.system === 'utm'
-      ? Math.max(0.002, (grid.intervalMeters || 2000) / 111320)
-      : Math.max(0.002, grid.intervalDeg || 0.05);
+    const mapW = container.clientWidth;
+    const mapH = container.clientHeight;
+    if (mapW <= 10 || mapH <= 10) return null;
 
-    const lngSpan = bounds.east - bounds.west;
-    const latSpan = bounds.north - bounds.south;
-    if (lngSpan <= 0 || latSpan <= 0) return null;
+    const bounds = map.getBounds();
+    const center = map.getCenter();
+    const west = bounds.getWest();
+    const east = bounds.getEast();
+    const south = bounds.getSouth();
+    const north = bounds.getNorth();
+    if (east <= west || north <= south) return null;
 
-    const vLines: Array<{ pct: number; label: string }> = [];
-    const startLng = Math.ceil(bounds.west / step) * step;
-    for (let lng = startLng; lng <= bounds.east && vLines.length < 18; lng += step) {
-      const pct = ((lng - bounds.west) / lngSpan) * 100;
-      const label = grid.system === 'utm'
-        ? `${latLngToUtm(item.center[0], lng).easting}`
-        : `${lng.toFixed(3)}°`;
-      vLines.push({ pct, label });
+    const autoInterval = grid.autoInterval !== false;
+    const gridStyle = grid.style || 'dashed';
+    const degFormat = grid.degFormat || 'decimal';
+    const strokeWidthPx = ((grid.strokeWidthPt ?? 0.6) * 96) / 72;
+    const color = grid.color || '#334155';
+    const showLabels = grid.showLabels !== false;
+
+    const polylines: Array<{ points: string }> = [];
+    const crosses: Array<{ x: number; y: number }> = [];
+    const topLabels: Array<{ pos: number; text: string }> = [];
+    const bottomLabels: Array<{ pos: number; text: string }> = [];
+    const leftLabels: Array<{ pos: number; text: string }> = [];
+    const rightLabels: Array<{ pos: number; text: string }> = [];
+    let utmWarning: string | null = null;
+
+    if (grid.system === 'utm') {
+      const centerUtm = latLngToUtm(center.lat, center.lng);
+      const zone = centerUtm.zone;
+      const hemisphere = centerUtm.hemisphere;
+
+      const corners: Array<[number, number]> = [
+        [north, west],
+        [north, east],
+        [south, west],
+        [south, east],
+        [north, center.lng],
+        [south, center.lng],
+        [center.lat, west],
+        [center.lat, east],
+      ];
+
+      const naturalZones = new Set<number>();
+      let minE = Infinity;
+      let maxE = -Infinity;
+      let minN = Infinity;
+      let maxN = -Infinity;
+
+      corners.forEach(([clat, clng]) => {
+        naturalZones.add(latLngToUtm(clat, clng).zone);
+        const u = latLngToUtm(clat, clng, zone);
+        if (u.easting < minE) minE = u.easting;
+        if (u.easting > maxE) maxE = u.easting;
+        if (u.northing < minN) minN = u.northing;
+        if (u.northing > maxN) maxN = u.northing;
+      });
+
+      if (naturalZones.size > 1) {
+        const zList = Array.from(naturalZones).sort((a, b) => a - b);
+        utmWarning = `Cruza zonas UTM (${zList.join('–')}) · Ref. Zona ${zone}${hemisphere}`;
+      }
+
+      const spanE = Math.max(100, maxE - minE);
+      const spanN = Math.max(100, maxN - minN);
+      const stepM = autoInterval
+        ? pickNiceMeterInterval(Math.max(spanE, spanN))
+        : Math.max(50, grid.intervalMeters || 2000);
+
+      const eastings: number[] = [];
+      const startE = Math.ceil(minE / stepM) * stepM;
+      for (let e = startE; e <= maxE && eastings.length < 40; e += stepM) {
+        eastings.push(e);
+      }
+
+      const northings: number[] = [];
+      const startN = Math.ceil(minN / stepM) * stepM;
+      for (let n = startN; n <= maxN && northings.length < 40; n += stepM) {
+        northings.push(n);
+      }
+
+      const findEdgeCrossing = (
+        pts: Array<{ x: number; y: number }>,
+        axis: 'x' | 'y',
+        targetVal: number
+      ): number | null => {
+        for (let i = 0; i < pts.length - 1; i++) {
+          const p1 = pts[i];
+          const p2 = pts[i + 1];
+          const v1 = axis === 'y' ? p1.y : p1.x;
+          const v2 = axis === 'y' ? p2.y : p2.x;
+          if ((v1 <= targetVal && v2 >= targetVal) || (v1 >= targetVal && v2 <= targetVal)) {
+            const denom = v2 - v1;
+            const t = Math.abs(denom) < 1e-6 ? 0.5 : (targetVal - v1) / denom;
+            const other = axis === 'y' ? p1.x + t * (p2.x - p1.x) : p1.y + t * (p2.y - p1.y);
+            return other;
+          }
+        }
+        return null;
+      };
+
+      eastings.forEach(e => {
+        const pts: Array<{ x: number; y: number }> = [];
+        const samples = 10;
+        for (let i = 0; i <= samples; i++) {
+          const n = minN + (spanN * i) / samples;
+          const ll = utmToLatLng(e, n, zone, hemisphere);
+          const cp = map.latLngToContainerPoint([ll.lat, ll.lng]);
+          pts.push({ x: cp.x, y: cp.y });
+        }
+        if (gridStyle !== 'cross') {
+          polylines.push({ points: pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ') });
+        }
+        const label = `${Math.round(e)}m`;
+        const xTop = findEdgeCrossing(pts, 'y', 0);
+        if (xTop !== null && xTop >= 8 && xTop <= mapW - 8) {
+          topLabels.push({ pos: xTop, text: label });
+        }
+        const xBottom = findEdgeCrossing(pts, 'y', mapH);
+        if (xBottom !== null && xBottom >= 8 && xBottom <= mapW - 8) {
+          bottomLabels.push({ pos: xBottom, text: label });
+        }
+      });
+
+      northings.forEach(n => {
+        const pts: Array<{ x: number; y: number }> = [];
+        const samples = 10;
+        for (let i = 0; i <= samples; i++) {
+          const e = minE + (spanE * i) / samples;
+          const ll = utmToLatLng(e, n, zone, hemisphere);
+          const cp = map.latLngToContainerPoint([ll.lat, ll.lng]);
+          pts.push({ x: cp.x, y: cp.y });
+        }
+        if (gridStyle !== 'cross') {
+          polylines.push({ points: pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ') });
+        }
+        const label = `${Math.round(n)}m`;
+        const yLeft = findEdgeCrossing(pts, 'x', 0);
+        if (yLeft !== null && yLeft >= 8 && yLeft <= mapH - 8) {
+          leftLabels.push({ pos: yLeft, text: label });
+        }
+        const yRight = findEdgeCrossing(pts, 'x', mapW);
+        if (yRight !== null && yRight >= 8 && yRight <= mapH - 8) {
+          rightLabels.push({ pos: yRight, text: label });
+        }
+      });
+
+      if (gridStyle === 'cross') {
+        eastings.forEach(e => {
+          northings.forEach(n => {
+            const ll = utmToLatLng(e, n, zone, hemisphere);
+            const cp = map.latLngToContainerPoint([ll.lat, ll.lng]);
+            if (cp.x >= 0 && cp.x <= mapW && cp.y >= 0 && cp.y <= mapH) {
+              crosses.push({ x: cp.x, y: cp.y });
+            }
+          });
+        });
+      }
+    } else {
+      const dLng = autoInterval
+        ? pickNiceDegreeInterval(east - west)
+        : Math.max(0.0002, grid.intervalDeg || 0.05);
+      const dLat = autoInterval
+        ? pickNiceDegreeInterval(north - south)
+        : Math.max(0.0002, grid.intervalDeg || 0.05);
+
+      const xLines: number[] = [];
+      const startLng = Math.ceil(west / dLng) * dLng;
+      for (let lng = startLng; lng <= east + dLng * 0.001 && xLines.length < 40; lng += dLng) {
+        const cp = map.latLngToContainerPoint([center.lat, lng]);
+        if (cp.x >= 0 && cp.x <= mapW) {
+          xLines.push(cp.x);
+          if (gridStyle !== 'cross') {
+            polylines.push({ points: `${cp.x.toFixed(1)},0 ${cp.x.toFixed(1)},${mapH.toFixed(1)}` });
+          }
+          const lbl = formatDegreeCoord(lng, 'lng', degFormat, dLng);
+          topLabels.push({ pos: cp.x, text: lbl });
+          bottomLabels.push({ pos: cp.x, text: lbl });
+        }
+      }
+
+      const yLines: number[] = [];
+      const startLat = Math.ceil(south / dLat) * dLat;
+      for (let lat = startLat; lat <= north + dLat * 0.001 && yLines.length < 40; lat += dLat) {
+        const cp = map.latLngToContainerPoint([lat, center.lng]);
+        if (cp.y >= 0 && cp.y <= mapH) {
+          yLines.push(cp.y);
+          if (gridStyle !== 'cross') {
+            polylines.push({ points: `0,${cp.y.toFixed(1)} ${mapW.toFixed(1)},${cp.y.toFixed(1)}` });
+          }
+          const lbl = formatDegreeCoord(lat, 'lat', degFormat, dLat);
+          leftLabels.push({ pos: cp.y, text: lbl });
+          rightLabels.push({ pos: cp.y, text: lbl });
+        }
+      }
+
+      if (gridStyle === 'cross') {
+        xLines.forEach(x => {
+          yLines.forEach(y => {
+            crosses.push({ x, y });
+          });
+        });
+      }
     }
 
-    const hLines: Array<{ pct: number; label: string }> = [];
-    const startLat = Math.ceil(bounds.south / step) * step;
-    for (let lat = startLat; lat <= bounds.north && hLines.length < 18; lat += step) {
-      const pct = ((bounds.north - lat) / latSpan) * 100;
-      const label = grid.system === 'utm'
-        ? `${latLngToUtm(lat, item.center[1]).northing}`
-        : `${lat.toFixed(3)}°`;
-      hLines.push({ pct, label });
-    }
+    return {
+      mapW,
+      mapH,
+      polylines,
+      crosses,
+      topLabels,
+      bottomLabels,
+      leftLabels,
+      rightLabels,
+      color,
+      strokeWidthPx,
+      gridStyle,
+      showLabels,
+      utmWarning,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.grid, item.center, frameZoom, item.widthMm, item.heightMm, gridTick, neatlinePx]);
 
-    return { vLines, hLines, color: grid.color || '#334155', showLabels: grid.showLabels !== false };
-  }, [item.grid, item.center, frameZoom, item.widthMm, item.heightMm]);
+  const labelFontPx = (6.5 * 96) / 72;
 
   return (
     <div
@@ -267,70 +437,123 @@ export const MapFrameItem: React.FC<MapFrameItemProps> = ({
         opacity: item.opacity,
       }}
     >
-      {/* Mapa Leaflet independente */}
+      {/* Área interna do mapa (recuada quando há faixa externa/neatline de rótulos) */}
       <div
-        ref={containerRef}
-        className={`w-full h-full bg-white ${isInteractive ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'}`}
-      />
+        className="absolute overflow-hidden"
+        style={{
+          top: `${neatlinePx}px`,
+          right: `${neatlinePx}px`,
+          bottom: `${neatlinePx}px`,
+          left: `${neatlinePx}px`,
+          border: neatlinePx > 0 ? `1px solid ${item.grid?.color || '#334155'}` : undefined,
+        }}
+      >
+        <div
+          ref={containerRef}
+          className={`w-full h-full bg-white ${isInteractive ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'}`}
+        />
 
-      {/* Grade de Coordenadas / Graticule (Graus ou UTM) */}
-      {gridOverlay && (
-        <svg className="pointer-events-none absolute inset-0 w-full h-full z-[420]">
-          {gridOverlay.vLines.map((line, idx) => (
-            <g key={`vx-${idx}`}>
-              <line
-                x1={`${line.pct}%`}
-                y1="0%"
-                x2={`${line.pct}%`}
-                y2="100%"
+        {/* Linhas ou Cruzetas da Grade sobre o Mapa */}
+        {gridOverlay && (
+          <svg className="pointer-events-none absolute inset-0 w-full h-full z-[420]">
+            {gridOverlay.polylines.map((pl, idx) => (
+              <polyline
+                key={`pl-${idx}`}
+                points={pl.points}
+                fill="none"
                 stroke={gridOverlay.color}
-                strokeWidth="0.75"
-                strokeOpacity="0.45"
-                strokeDasharray="3,3"
+                strokeWidth={gridOverlay.strokeWidthPx}
+                strokeOpacity="0.6"
+                strokeDasharray={gridOverlay.gridStyle === 'dashed' ? '4,3' : undefined}
               />
-              {gridOverlay.showLabels && (
-                <text
-                  x={`${line.pct}%`}
-                  y="11"
-                  textAnchor="middle"
-                  fill={gridOverlay.color}
-                  fontSize="8"
-                  fontWeight="700"
-                  fontFamily="ui-monospace, SFMono-Regular, monospace"
-                >
-                  {line.label}
-                </text>
-              )}
+            ))}
+            {gridOverlay.crosses.map((cr, idx) => (
+              <g key={`cr-${idx}`} stroke={gridOverlay.color} strokeWidth={Math.max(0.8, gridOverlay.strokeWidthPx)} strokeOpacity="0.8">
+                <line x1={cr.x - 5} y1={cr.y} x2={cr.x + 5} y2={cr.y} />
+                <line x1={cr.x} y1={cr.y - 5} x2={cr.x} y2={cr.y + 5} />
+              </g>
+            ))}
+          </svg>
+        )}
+      </div>
+
+      {/* Rótulos nas 4 bordas (faixa externa / neatline branca estilo carta topográfica) */}
+      {gridOverlay && gridOverlay.showLabels && neatlinePx > 0 && (
+        <svg className="pointer-events-none absolute inset-0 w-full h-full z-[430]">
+          {gridOverlay.topLabels.map((lbl, idx) => (
+            <g key={`top-${idx}`}>
+              <line x1={neatlinePx + lbl.pos} y1={neatlinePx - 4} x2={neatlinePx + lbl.pos} y2={neatlinePx} stroke={gridOverlay.color} strokeWidth="0.8" />
+              <text
+                x={neatlinePx + lbl.pos}
+                y={neatlinePx - 7}
+                textAnchor="middle"
+                fill={gridOverlay.color}
+                fontSize={labelFontPx}
+                fontWeight="700"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {lbl.text}
+              </text>
             </g>
           ))}
-          {gridOverlay.hLines.map((line, idx) => (
-            <g key={`hy-${idx}`}>
-              <line
-                x1="0%"
-                y1={`${line.pct}%`}
-                x2="100%"
-                y2={`${line.pct}%`}
-                stroke={gridOverlay.color}
-                strokeWidth="0.75"
-                strokeOpacity="0.45"
-                strokeDasharray="3,3"
-              />
-              {gridOverlay.showLabels && (
-                <text
-                  x="4"
-                  y={`${line.pct}%`}
-                  dy="-2"
-                  fill={gridOverlay.color}
-                  fontSize="8"
-                  fontWeight="700"
-                  fontFamily="ui-monospace, SFMono-Regular, monospace"
-                >
-                  {line.label}
-                </text>
-              )}
+          {gridOverlay.bottomLabels.map((lbl, idx) => (
+            <g key={`bot-${idx}`}>
+              <line x1={neatlinePx + lbl.pos} y1={neatlinePx + gridOverlay.mapH} x2={neatlinePx + lbl.pos} y2={neatlinePx + gridOverlay.mapH + 4} stroke={gridOverlay.color} strokeWidth="0.8" />
+              <text
+                x={neatlinePx + lbl.pos}
+                y={neatlinePx + gridOverlay.mapH + 14}
+                textAnchor="middle"
+                fill={gridOverlay.color}
+                fontSize={labelFontPx}
+                fontWeight="700"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {lbl.text}
+              </text>
+            </g>
+          ))}
+          {gridOverlay.leftLabels.map((lbl, idx) => (
+            <g key={`left-${idx}`}>
+              <line x1={neatlinePx - 4} y1={neatlinePx + lbl.pos} x2={neatlinePx} y2={neatlinePx + lbl.pos} stroke={gridOverlay.color} strokeWidth="0.8" />
+              <text
+                x={neatlinePx - 8}
+                y={neatlinePx + lbl.pos}
+                textAnchor="middle"
+                fill={gridOverlay.color}
+                fontSize={labelFontPx}
+                fontWeight="700"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+                transform={`rotate(-90 ${neatlinePx - 8} ${neatlinePx + lbl.pos})`}
+              >
+                {lbl.text}
+              </text>
+            </g>
+          ))}
+          {gridOverlay.rightLabels.map((lbl, idx) => (
+            <g key={`right-${idx}`}>
+              <line x1={neatlinePx + gridOverlay.mapW} y1={neatlinePx + lbl.pos} x2={neatlinePx + gridOverlay.mapW + 4} y2={neatlinePx + lbl.pos} stroke={gridOverlay.color} strokeWidth="0.8" />
+              <text
+                x={neatlinePx + gridOverlay.mapW + 14}
+                y={neatlinePx + lbl.pos}
+                textAnchor="middle"
+                fill={gridOverlay.color}
+                fontSize={labelFontPx}
+                fontWeight="700"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+                transform={`rotate(-90 ${neatlinePx + gridOverlay.mapW + 14} ${neatlinePx + lbl.pos})`}
+              >
+                {lbl.text}
+              </text>
             </g>
           ))}
         </svg>
+      )}
+
+      {/* Aviso de cruzamento de zonas UTM */}
+      {gridOverlay?.utmWarning && (
+        <div className="pointer-events-none absolute bottom-1.5 right-1.5 z-[440] px-2 py-0.5 rounded bg-amber-100/95 border border-amber-400 text-[9px] font-semibold text-amber-900">
+          {gridOverlay.utmWarning}
+        </div>
       )}
 
       {/* Controles flutuantes do quadro (ocultos na impressão) */}

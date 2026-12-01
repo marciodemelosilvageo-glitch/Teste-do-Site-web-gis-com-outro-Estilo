@@ -86,9 +86,13 @@ export interface MainMapSnapshot {
 export interface MapGridConfig {
   enabled: boolean;
   system: 'deg' | 'utm';
+  autoInterval?: boolean;
   intervalDeg: number;
   intervalMeters: number;
   showLabels: boolean;
+  degFormat?: 'decimal' | 'dms';
+  style?: 'solid' | 'dashed' | 'cross';
+  strokeWidthPt?: number;
   color: string;
 }
 
@@ -196,9 +200,12 @@ export interface FrameLayoutItem extends BaseLayoutItem {
 
 export interface OverviewMapLayoutItem extends BaseLayoutItem {
   type: 'overview-map';
+  targetFrameId?: string;
   basemap: string;
   zoomOffset: number;
   extentColor: string;
+  extentWeight?: number;
+  showLayers?: boolean;
 }
 
 export interface AttributeTableLayoutItem extends BaseLayoutItem {

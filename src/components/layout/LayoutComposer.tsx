@@ -259,6 +259,11 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
     [items]
   );
 
+  const mapFrames = useMemo(
+    () => items.filter((it): it is MapFrameLayoutItem => it.type === 'map-frame'),
+    [items]
+  );
+
   const handleFitToScreen = useCallback(() => {
     const vp = viewportRef.current;
     if (!vp) return;
@@ -470,9 +475,12 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
           yMm: paperDims.heightMm - page.margins.bottom - 46,
           widthMm: 50,
           heightMm: 40,
+          targetFrameId: mainMapFrame?.id,
           basemap: 'carto',
           zoomOffset: 4,
           extentColor: '#FF3B30',
+          extentWeight: 2,
+          showLayers: true,
           borderColor: '#0f172a',
           borderWidthMm: 0.3,
           shadow: true,
@@ -1330,6 +1338,7 @@ export const LayoutComposer: React.FC<LayoutComposerProps> = ({
                           <LayoutItemRenderer
                             item={item}
                             mainMapFrame={mainMapFrame}
+                            mapFrames={mapFrames}
                             viewZoom={viewZoom}
                             isSelected={isSel}
                             onRegisterPrintMap={registerMapForPrint}

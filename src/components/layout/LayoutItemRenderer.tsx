@@ -20,11 +20,13 @@ import {
   computeMapScaleDenominator,
   computeNiceScaleBar,
 } from './cartographyUtils';
+import { createIsolatedBasemapLayer } from './basemapUtils';
 import { MapFrameItem } from './MapFrameItem';
 
 interface LayoutItemRendererProps {
   item: LayoutItem;
   mainMapFrame: MapFrameLayoutItem | undefined;
+  mapFrames?: MapFrameLayoutItem[];
   viewZoom?: number;
   isSelected: boolean;
   onUpdateFrameView: (id: string, center: [number, number], zoom: number) => void;
@@ -35,22 +37,25 @@ interface LayoutItemRendererProps {
 
 const OverviewMapContent: React.FC<{
   item: OverviewMapLayoutItem;
-  mainMapFrame: MapFrameLayoutItem | undefined;
+  targetFrame: MapFrameLayoutItem | undefined;
   onRegisterPrintMap?: (id: string, map: L.Map | null) => void;
-}> = ({ item, mainMapFrame, onRegisterPrintMap }) => {
+}> = ({ item, targetFrame, onRegisterPrintMap }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const basemapLayerRef = useRef<L.TileLayer | null>(null);
+  const vectorGroupRef = useRef<L.LayerGroup | null>(null);
   const rectRef = useRef<L.Rectangle | null>(null);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
-    const center = mainMapFrame?.center || [-5.09, -42.8];
-    const zoom = Math.max(2, (mainMapFrame?.zoom ?? 12) - (item.zoomOffset || 4));
+    const center = targetFrame?.center || [-5.09, -42.8];
+    const zoom = Math.max(2, (targetFrame?.zoom ?? 12) - (item.zoomOffset ?? 4));
     const map = L.map(containerRef.current, {
       center,
       zoom,
       zoomControl: false,
       attributionControl: false,
+      preferCanvas: false,
       fadeAnimation: false,
       dragging: false,
       scrollWheelZoom: false,
@@ -58,10 +63,7 @@ const OverviewMapContent: React.FC<{
       boxZoom: false,
       keyboard: false,
     });
-    const CARTO_API_KEY = (import.meta as any).env?.VITE_CARTO_KEY || 'cb1_26l5_1_d7bcaa768a4e7a1dfcb1948d';
-    L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png?key=${CARTO_API_KEY}`, {
-      subdomains: ['a', 'b', 'c', 'd'],
-    }).addTo(map);
+    vectorGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
     onRegisterPrintMap?.(item.id, map);
 
@@ -73,38 +75,98 @@ const OverviewMapContent: React.FC<{
       onRegisterPrintMap?.(item.id, null);
       map.remove();
       mapRef.current = null;
+      basemapLayerRef.current = null;
+      vectorGroupRef.current = null;
       rectRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Atualizar basemap do mapa de situação conforme item.basemap
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mainMapFrame) return;
+    if (!map) return;
+    if (basemapLayerRef.current) {
+      map.removeLayer(basemapLayerRef.current);
+      basemapLayerRef.current = null;
+    }
+    const nextLayer = createIsolatedBasemapLayer(item.basemap || 'carto');
+    if (nextLayer) {
+      nextLayer.addTo(map);
+      basemapLayerRef.current = nextLayer;
+    }
+  }, [item.basemap]);
+
+  // Mostrar camadas de contorno do quadro acompanhado
+  useEffect(() => {
+    const group = vectorGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+    if (item.showLayers === false || !targetFrame?.layers) return;
+
+    const sorted = [...targetFrame.layers]
+      .filter(l => l.visible && l.geojson && !l.isPointLayer)
+      .sort((a, b) => a.order - b.order);
+
+    sorted.forEach(layerSnap => {
+      try {
+        const geoLayer = L.geoJSON(layerSnap.geojson, {
+          interactive: false,
+          style: {
+            color: layerSnap.strokeColor || '#475569',
+            weight: 1,
+            opacity: 0.7,
+            fillColor: layerSnap.fillColor || '#94a3b8',
+            fillOpacity: 0.08,
+          },
+        });
+        group.addLayer(geoLayer);
+      } catch {
+        // Ignorar camadas inválidas no overview
+      }
+    });
+  }, [targetFrame?.layers, item.showLayers]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !targetFrame) return;
     map.invalidateSize({ pan: false });
-    const overviewZoom = Math.max(2, mainMapFrame.zoom - (item.zoomOffset || 4));
-    map.setView(mainMapFrame.center, overviewZoom, { animate: false });
+    const overviewZoom = Math.max(2, targetFrame.zoom - (item.zoomOffset ?? 4));
+    map.setView(targetFrame.center, overviewZoom, { animate: false });
 
     const b = computeFrameLatLngBounds(
-      mainMapFrame.center,
-      mainMapFrame.zoom,
-      mainMapFrame.widthMm,
-      mainMapFrame.heightMm
+      targetFrame.center,
+      targetFrame.zoom,
+      targetFrame.widthMm,
+      targetFrame.heightMm
     );
     const bounds = L.latLngBounds([b.south, b.west], [b.north, b.east]);
+    const weight = item.extentWeight ?? 2;
+    const color = item.extentColor || '#FF3B30';
     if (rectRef.current) {
       rectRef.current.setBounds(bounds);
-      rectRef.current.setStyle({ color: item.extentColor || '#FF3B30', fillColor: item.extentColor || '#FF3B30' });
+      rectRef.current.setStyle({ color, fillColor: color, weight });
     } else {
       rectRef.current = L.rectangle(bounds, {
-        color: item.extentColor || '#FF3B30',
-        weight: 2,
-        fillColor: item.extentColor || '#FF3B30',
+        color,
+        weight,
+        fillColor: color,
         fillOpacity: 0.2,
         interactive: false,
       }).addTo(map);
     }
-  }, [mainMapFrame, item.zoomOffset, item.extentColor, item.widthMm, item.heightMm]);
+  }, [
+    targetFrame,
+    targetFrame?.center,
+    targetFrame?.zoom,
+    targetFrame?.widthMm,
+    targetFrame?.heightMm,
+    item.zoomOffset,
+    item.extentColor,
+    item.extentWeight,
+    item.widthMm,
+    item.heightMm,
+  ]);
 
   return (
     <div className="relative w-full h-full bg-slate-100 overflow-hidden">
@@ -162,6 +224,7 @@ const NorthArrowSvg: React.FC<{ variant: NorthArrowLayoutItem['variant']; color:
 export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
   item,
   mainMapFrame,
+  mapFrames,
   onUpdateFrameView,
   onSyncFromMainMap,
   onInlineTextChange,
@@ -477,11 +540,14 @@ export const LayoutItemRenderer: React.FC<LayoutItemRendererProps> = ({
   }
 
   if (item.type === 'overview-map') {
+    const oItem = item as OverviewMapLayoutItem;
+    const targetFrame =
+      (mapFrames || []).find(f => f.id === oItem.targetFrameId) || mainMapFrame;
     return (
       <div style={boxStyle}>
         <OverviewMapContent
-          item={item as OverviewMapLayoutItem}
-          mainMapFrame={mainMapFrame}
+          item={oItem}
+          targetFrame={targetFrame}
           onRegisterPrintMap={onRegisterPrintMap}
         />
       </div>

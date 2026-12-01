@@ -1,6 +1,14 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { createInitialMapFrame, reflowItemsForPageChange } from '../components/layout/cartographyUtils';
+import {
+  createInitialMapFrame,
+  formatDegreeCoord,
+  latLngToUtm,
+  pickNiceDegreeInterval,
+  pickNiceMeterInterval,
+  reflowItemsForPageChange,
+  utmToLatLng,
+} from '../components/layout/cartographyUtils';
 import { LayoutItem, MainMapSnapshot, PageConfig } from '../components/layout/types';
 
 const SAMPLE_SNAPSHOT: MainMapSnapshot = {
@@ -75,5 +83,34 @@ describe('Layout Composer Phase A Utilities', () => {
     assert.equal(nextLegend.heightMm, 50);
     assert.equal(nextLegend.xMm, 210 - 10 - 60 - 4);
     assert.equal(nextLegend.yMm, 16);
+  });
+});
+
+describe('Layout Composer Phase B Cartography Utilities', () => {
+  test('utmToLatLng round-trips Teresina coordinates accurately', () => {
+    const lat = -5.0892;
+    const lng = -42.8016;
+    const utm = latLngToUtm(lat, lng);
+    const back = utmToLatLng(utm.easting, utm.northing, utm.zone, utm.hemisphere);
+
+    assert.equal(utm.zone, 23);
+    assert.equal(utm.hemisphere, 'S');
+    assert.ok(Math.abs(back.lat - lat) < 0.0001);
+    assert.ok(Math.abs(back.lng - lng) < 0.0001);
+  });
+
+  test('pickNiceDegreeInterval and pickNiceMeterInterval yield 3 to 6 divisions', () => {
+    const degStep = pickNiceDegreeInterval(0.45);
+    const degDivs = 0.45 / degStep;
+    assert.ok(degDivs >= 3 && degDivs <= 6.5);
+
+    const meterStep = pickNiceMeterInterval(18000);
+    const meterDivs = 18000 / meterStep;
+    assert.ok(meterDivs >= 3 && meterDivs <= 6.5);
+  });
+
+  test('formatDegreeCoord formats decimal and DMS coordinates', () => {
+    assert.equal(formatDegreeCoord(-5.09, 'lat', 'decimal', 0.05), '5.090°S');
+    assert.equal(formatDegreeCoord(-42.8, 'lng', 'dms', 0.05), '42°48\'00"W');
   });
 });
