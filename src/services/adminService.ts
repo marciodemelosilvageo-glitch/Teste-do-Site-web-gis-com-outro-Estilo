@@ -1905,9 +1905,9 @@ export const getUserSessionsAsync = async (): Promise<Record<string, UserSession
       .order('last_seen', { ascending: false });
 
     if (!error && sessionsData && sessionsData.length > 0) {
-      const localSessions = getUserSessions();
+      const serverSessions: Record<string, UserSessionConfig> = {};
       sessionsData.forEach((row: any) => {
-        localSessions[row.session_id] = {
+        serverSessions[row.session_id] = {
           sessionId: row.session_id,
           authUid: row.auth_uid,
           customName: row.custom_name,
@@ -1925,8 +1925,8 @@ export const getUserSessionsAsync = async (): Promise<Record<string, UserSession
           customFeaturePropertiesPermissions: row.custom_feature_properties_permissions,
         };
       });
-      localStorage.setItem(STORAGE_KEYS.USER_SESSIONS, JSON.stringify(localSessions));
-      return localSessions;
+      localStorage.setItem(STORAGE_KEYS.USER_SESSIONS, JSON.stringify(serverSessions));
+      return serverSessions;
     }
 
     // 2. Telemetria avançada de servidor via RPC get_telemetry_active_sessions (executada apenas se expressamente habilitada, requer Script 06)
@@ -2100,8 +2100,9 @@ export const sendSessionHeartbeat = async (): Promise<void> => {
 
     const nowIso = new Date().toISOString();
     const formattedNow = new Date().toLocaleDateString('pt-BR') + ' ' + new Date().toLocaleTimeString('pt-BR');
+    const currentSessionId = sessionStorage.getItem(STORAGE_KEYS.SESSION_ID);
 
-    await supabase
+    let query = supabase
       .from('webgis_user_sessions')
       .update({
         last_seen: nowIso,
@@ -2109,6 +2110,12 @@ export const sendSessionHeartbeat = async (): Promise<void> => {
         updated_at: nowIso,
       })
       .eq('auth_uid', uid);
+
+    if (currentSessionId) {
+      query = query.eq('session_id', currentSessionId);
+    }
+
+    await query;
   } catch {
     // Silencioso para não interromper a interface
   }

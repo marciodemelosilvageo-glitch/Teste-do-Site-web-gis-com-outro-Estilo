@@ -106,19 +106,28 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
     return filterVisibleActivityLogs(logs, isMaster, registeredUsers, userSessions);
   }, [logs, isMaster, registeredUsers, userSessions]);
 
-  // 1. Usuários ativos agora (telemetria confiável do servidor: isOnline === true ou sinal nos últimos 3 min)
+  // 1. Usuários ativos agora (telemetria confiável do servidor: isOnline === true ou sinal nos últimos 3 min, deduplicado por usuário)
   const activeSessionsList = useMemo(() => {
     const threeMinAgo = Date.now() - 3 * 60 * 1000;
-    return visibleSessionsList
+    const recent = visibleSessionsList
       .filter(s => {
         if (s.isOnline !== undefined) return s.isOnline;
         const ts = new Date(s.lastSeen).getTime();
         return !isNaN(ts) && ts >= threeMinAgo;
       })
       .sort((a, b) => new Date(b.lastSeen).getTime() - new Date(a.lastSeen).getTime());
+
+    const uniqueByUser = new Map<string, UserSessionConfig>();
+    recent.forEach(s => {
+      const dedupKey = s.authUid || (s.customName ? `name:${s.customName.toLowerCase()}` : s.sessionId);
+      if (!uniqueByUser.has(dedupKey)) {
+        uniqueByUser.set(dedupKey, s);
+      }
+    });
+    return Array.from(uniqueByUser.values());
   }, [visibleSessionsList]);
 
-  const activeNowCount = Math.max(1, activeSessionsList.length);
+  const activeNowCount = activeSessionsList.length;
 
   // 2. Total de visitas / acessos acumulados
   const totalVisitsCount = useMemo(() => {
