@@ -1954,6 +1954,7 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
   const searchMarkersRef = useRef<Array<L.Marker | L.CircleMarker>>([]);
   const allSearchMarkersRef = useRef<any[]>([]);
   const searchLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const plottedCanvasRendererRef = useRef<L.Canvas | null>(null);
   const selectedPlottedIdRef = useRef<string | null>(null);
   const onPlottedPointClickRef = useRef(onPlottedPointClick);
   useEffect(() => {
@@ -2550,6 +2551,13 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
 
     mapRef.current = map;
     setMapInstance(map);
+
+    // Pane e renderer Canvas dedicados para pontos plotados (acima de todas as camadas vetoriais/overlayPane)
+    if (!map.getPane('plottedPointsPane')) {
+      const plottedPane = map.createPane('plottedPointsPane');
+      plottedPane.style.zIndex = '620';
+    }
+    plottedCanvasRendererRef.current = L.canvas({ padding: 0.5, tolerance: 10, pane: 'plottedPointsPane' });
 
     // LayerGroup dedicado para marcadores de busca/plotagem CNEFE com viewport otimizado
     const searchLayerGroup = L.layerGroup().addTo(map);
@@ -3255,11 +3263,13 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
           detectCategoryFromData(rawAddress, coord.label || coord.origem) ||
           (isSaude ? 'tipo-saude' : undefined);
 
-        // Em lotes grandes (> 40 pontos), renderiza direto no Canvas via L.circleMarker para evitar travamentos no DOM
+        // Em lotes grandes (> 40 pontos), renderiza direto no Canvas via L.circleMarker em pane dedicado acima das camadas
         let marker: L.Marker | L.CircleMarker;
         if (useCanvasMarkers) {
           const pinColor = getCategoryConfig(detectedOrigem)?.pinColor || '#007AFF';
           marker = L.circleMarker([lat, lng], {
+            pane: 'plottedPointsPane',
+            renderer: plottedCanvasRendererRef.current || undefined,
             radius: 6,
             fillColor: pinColor,
             color: '#FFFFFF',
