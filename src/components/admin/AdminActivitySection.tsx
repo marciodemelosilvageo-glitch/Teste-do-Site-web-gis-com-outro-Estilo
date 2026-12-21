@@ -14,7 +14,12 @@ import {
   Sliders,
   Key,
   Users,
-  Globe
+  Globe,
+  BarChart3,
+  Award,
+  TrendingUp,
+  ChevronRight,
+  X
 } from 'lucide-react';
 import {
   ActivityLog,
@@ -26,9 +31,16 @@ import {
 } from '../../services/adminService';
 import { filterVisibleActivityLogs } from './AdminOverviewSection';
 import {
+  buildUserActivityAnalytics,
+  resolveLogUserIdentity,
+  UserActivitySummary
+} from './activityAnalytics';
+import {
   SegmentedControl,
   SearchField,
-  Badge
+  Badge,
+  AdminCard,
+  StatusDot
 } from './ui';
 
 interface AdminActivitySectionProps {
@@ -161,14 +173,20 @@ export const AdminActivitySection: React.FC<AdminActivitySectionProps> = ({
   onExportCapabilityAuditCSV,
   onClearLogs
 }) => {
-  // Seletor de Modo: Atividades Gerais vs Trilha de Mudança de Poderes
-  const [sectionMode, setSectionMode] = useState<'activity' | 'capability_audit'>('activity');
+  // Seletor de Modo: Dashboard por Usuário vs Atividades Gerais vs Trilha de Mudança de Poderes
+  const [sectionMode, setSectionMode] = useState<'dashboard' | 'activity' | 'capability_audit'>('dashboard');
+
+  // Estados do Dashboard por Usuário
+  const [dashPeriod, setDashPeriod] = useState<'TODOS' | 'HOJE' | '7DIAS' | '30DIAS'>('TODOS');
+  const [dashSearch, setDashSearch] = useState('');
+  const [selectedUserKey, setSelectedUserKey] = useState<string | null>(null);
 
   // Estados de Filtro para Atividades Gerais
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('TODOS');
-  const [userFilter] = useState<string>('TODOS');
+  const [userFilter, setUserFilter] = useState<string>('TODOS');
   const [periodFilter, setPeriodFilter] = useState<'TODOS' | 'HOJE' | '7DIAS' | '30DIAS'>('TODOS');
+  const [visibleCount, setVisibleCount] = useState<number>(100);
 
   // Estados de Filtro para Trilha de Mudança de Poderes
   const [auditSearchTerm, setAuditSearchTerm] = useState('');
@@ -186,6 +204,35 @@ export const AdminActivitySection: React.FC<AdminActivitySectionProps> = ({
     [capabilityAuditLogs, isMaster, registeredUsers, userSessions]
   );
 
+  const dashboardStats = useMemo(
+    () => buildUserActivityAnalytics(baseVisibleLogs, registeredUsers, userSessions, dashPeriod),
+    [baseVisibleLogs, registeredUsers, userSessions, dashPeriod]
+  );
+
+  const filteredDashboardUsers = useMemo(() => {
+    const q = dashSearch.trim().toLowerCase();
+    if (!q) return dashboardStats.userSummaries;
+    return dashboardStats.userSummaries.filter(
+      u =>
+        u.displayName.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        u.role.toLowerCase().includes(q)
+    );
+  }, [dashboardStats.userSummaries, dashSearch]);
+
+  const selectedDashboardUser: UserActivitySummary | null = useMemo(() => {
+    if (!selectedUserKey) return dashboardStats.topUser;
+    return (
+      dashboardStats.userSummaries.find(u => u.userKey === selectedUserKey) ||
+      dashboardStats.topUser
+    );
+  }, [selectedUserKey, dashboardStats.userSummaries, dashboardStats.topUser]);
+
+  const allUserOptions = useMemo(() => {
+    const full = buildUserActivityAnalytics(baseVisibleLogs, registeredUsers, userSessions, 'TODOS');
+    return full.userSummaries;
+  }, [baseVisibleLogs, registeredUsers, userSessions]);
+
   // Filtragem dos logs de atividade geral
   const filteredLogs = useMemo(() => {
     const now = Date.now();
@@ -197,9 +244,12 @@ export const AdminActivitySection: React.FC<AdminActivitySectionProps> = ({
         return false;
       }
 
-      // 2. Filtro de Usuário
-      if (userFilter !== 'TODOS' && log.sessionId !== userFilter) {
-        return false;
+      // 2. Filtro de Usuário (aceita userKey canônico ou sessionId)
+      if (userFilter !== 'TODOS') {
+        const resolved = resolveLogUserIdentity(log, registeredUsers, userSessions);
+        if (resolved.userKey !== userFilter && log.sessionId !== userFilter) {
+          return false;
+        }
       }
 
       // 3. Filtro de Período
@@ -223,7 +273,7 @@ export const AdminActivitySection: React.FC<AdminActivitySectionProps> = ({
 
       return true;
     });
-  }, [baseVisibleLogs, categoryFilter, userFilter, periodFilter, searchTerm]);
+  }, [baseVisibleLogs, categoryFilter, userFilter, periodFilter, searchTerm, registeredUsers, userSessions]);
 
   // Filtragem da Trilha de Mudança de Poderes
   const filteredCapabilityAudit = useMemo(() => {
@@ -354,8 +404,14 @@ export const AdminActivitySection: React.FC<AdminActivitySectionProps> = ({
       <div className="w-full sm:w-auto">
         <SegmentedControl
           value={sectionMode}
-          onChange={(val) => setSectionMode(val as 'activity' | 'capability_audit')}
+          onChange={(val) => setSectionMode(val as 'dashboard' | 'activity' | 'capability_audit')}
           options={[
+            {
+              id: 'dashboard',
+              label: 'Dashboard por Usuário',
+              count: dashboardStats.activeUsersCount,
+              icon: BarChart3
+            },
             {
               id: 'activity',
               label: 'Atividades Gerais',
@@ -372,7 +428,347 @@ export const AdminActivitySection: React.FC<AdminActivitySectionProps> = ({
         />
       </div>
 
-      {sectionMode === 'activity' ? (
+      {sectionMode === 'dashboard' ? (
+        <div className="space-y-4">
+          {/* Controles do Dashboard: Período e Busca por Usuário */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-1 overflow-x-auto pb-1">
+              <span className="text-xs font-semibold text-[#6C6C70] dark:text-[#98989D] mr-1 shrink-0 flex items-center gap-1">
+                <Calendar className="w-3.5 h-3.5" /> Período:
+              </span>
+              {(['TODOS', 'HOJE', '7DIAS', '30DIAS'] as const).map(p => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setDashPeriod(p)}
+                  className={`min-h-[32px] px-3 py-1 rounded-full text-xs font-semibold cursor-pointer shrink-0 transition-colors ${
+                    dashPeriod === p
+                      ? 'bg-[#007AFF] text-white'
+                      : 'bg-black/[0.04] dark:bg-white/[0.06] text-[#6C6C70] dark:text-[#98989D] hover:bg-black/[0.08] dark:hover:bg-white/[0.1]'
+                  }`}
+                >
+                  {p === 'TODOS' ? 'Todo histórico' : p === 'HOJE' ? 'Hoje' : p === '7DIAS' ? '7 dias' : '30 dias'}
+                </button>
+              ))}
+            </div>
+
+            <div className="w-full sm:w-64">
+              <SearchField
+                value={dashSearch}
+                onChange={setDashSearch}
+                onClear={() => setDashSearch('')}
+                placeholder="Filtrar usuário..."
+              />
+            </div>
+          </div>
+
+          {/* KPIs Gerais */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <AdminCard className="p-3.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#6C6C70] dark:text-[#98989D]">
+                <span>Total de Atividades</span>
+                <Activity className="w-3.5 h-3.5 text-[#007AFF]" />
+              </div>
+              <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+                {dashboardStats.totalActions.toLocaleString('pt-BR')}
+              </div>
+              <div className="text-[11px] text-[#8E8E93] mt-0.5">registros carregados</div>
+            </AdminCard>
+
+            <AdminCard className="p-3.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#6C6C70] dark:text-[#98989D]">
+                <span>Usuários Ativos</span>
+                <Users className="w-3.5 h-3.5 text-emerald-500" />
+              </div>
+              <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+                {dashboardStats.activeUsersCount}
+              </div>
+              <div className="text-[11px] text-[#8E8E93] mt-0.5">no período selecionado</div>
+            </AdminCard>
+
+            <AdminCard className="p-3.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#6C6C70] dark:text-[#98989D]">
+                <span>Média por Usuário</span>
+                <TrendingUp className="w-3.5 h-3.5 text-indigo-500" />
+              </div>
+              <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+                {dashboardStats.avgActionsPerUser.toLocaleString('pt-BR')}
+              </div>
+              <div className="text-[11px] text-[#8E8E93] mt-0.5">ações / usuário</div>
+            </AdminCard>
+
+            <AdminCard className="p-3.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#6C6C70] dark:text-[#98989D]">
+                <span>Usuário Mais Ativo</span>
+                <Award className="w-3.5 h-3.5 text-amber-500" />
+              </div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white mt-1.5 truncate">
+                {dashboardStats.topUser ? dashboardStats.topUser.displayName : '—'}
+              </div>
+              <div className="text-[11px] text-[#007AFF] font-semibold mt-0.5">
+                {dashboardStats.topUser
+                  ? `${dashboardStats.topUser.totalActions.toLocaleString('pt-BR')} ações`
+                  : 'Sem dados'}
+              </div>
+            </AdminCard>
+          </div>
+
+          {/* Gráfico de Tendência (14 dias) + Distribuição por Categoria */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <AdminCard className="p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white">Volume Diário (últimos 14 dias)</h4>
+                <span className="text-[11px] text-[#8E8E93]">ações/dia</span>
+              </div>
+              <div className="flex items-end gap-1.5 h-28 pt-2">
+                {(() => {
+                  const maxDay = Math.max(1, ...dashboardStats.dailySeries.map(d => d.count));
+                  return dashboardStats.dailySeries.map(day => {
+                    const pct = Math.max(4, Math.round((day.count / maxDay) * 100));
+                    return (
+                      <div key={day.dateKey} className="flex-1 flex flex-col items-center gap-1 min-w-0" title={`${day.label}: ${day.count} ações`}>
+                        <div className="w-full flex items-end justify-center h-20">
+                          <div
+                            className="w-full max-w-[18px] rounded-t-md bg-[#007AFF]/85 hover:bg-[#007AFF] transition-all"
+                            style={{ height: `${day.count === 0 ? 3 : pct}%`, opacity: day.count === 0 ? 0.2 : 1 }}
+                          />
+                        </div>
+                        <span className="text-[9px] text-[#8E8E93] font-mono truncate w-full text-center">
+                          {day.label.slice(0, 2)}
+                        </span>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </AdminCard>
+
+            <AdminCard className="p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white">Distribuição por Categoria</h4>
+                <span className="text-[11px] text-[#8E8E93]">% do total</span>
+              </div>
+              {dashboardStats.categoryTotals.length === 0 ? (
+                <p className="text-xs text-[#8E8E93] py-6 text-center">Nenhuma atividade registrada neste período.</p>
+              ) : (
+                <div className="space-y-2">
+                  {dashboardStats.categoryTotals.map(c => (
+                    <div key={c.category} className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">{c.category}</span>
+                        <span className="font-mono text-[#6C6C70] dark:text-[#98989D]">
+                          {c.count.toLocaleString('pt-BR')} ({c.pct}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-black/[0.06] dark:bg-white/[0.08] overflow-hidden">
+                        <div className="h-full rounded-full bg-[#007AFF]" style={{ width: `${Math.max(2, c.pct)}%` }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </AdminCard>
+          </div>
+
+          {/* Ranking de Usuários + Detalhamento do Usuário Selecionado */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+            {/* Ranking */}
+            <AdminCard className="lg:col-span-7 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+                    Ranking de Uso por Usuário
+                  </h4>
+                  <p className="text-[11px] text-[#8E8E93]">
+                    Clique em um usuário para ver detalhes e filtrar suas atividades
+                  </p>
+                </div>
+                <span className="text-[11px] font-semibold text-[#6C6C70] dark:text-[#98989D]">
+                  {filteredDashboardUsers.length} usuários
+                </span>
+              </div>
+
+              {filteredDashboardUsers.length === 0 ? (
+                <p className="text-xs text-[#8E8E93] py-6 text-center">Nenhum usuário encontrado.</p>
+              ) : (
+                <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1 custom-scrollbar">
+                  {(() => {
+                    const maxActions = Math.max(1, filteredDashboardUsers[0]?.totalActions || 1);
+                    return filteredDashboardUsers.map((u, idx) => {
+                      const isSel = selectedDashboardUser?.userKey === u.userKey;
+                      const barPct = Math.max(4, Math.round((u.totalActions / maxActions) * 100));
+                      const topCats = Object.entries(u.categories)
+                        .sort((a, b) => b[1] - a[1])
+                        .slice(0, 3);
+
+                      return (
+                        <button
+                          key={u.userKey}
+                          type="button"
+                          onClick={() => setSelectedUserKey(u.userKey)}
+                          className={`w-full text-left p-3 rounded-2xl border transition-all cursor-pointer ${
+                            isSel
+                              ? 'bg-[#007AFF]/[0.08] border-[#007AFF]/40 shadow-xs'
+                              : 'bg-black/[0.02] dark:bg-white/[0.03] border-black/[0.06] dark:border-white/[0.08] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-5 h-5 rounded-full bg-black/[0.06] dark:bg-white/[0.1] text-[10px] font-bold flex items-center justify-center shrink-0">
+                                {idx + 1}
+                              </span>
+                              <StatusDot status={u.isOnline ? 'online' : 'offline'} />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                  {u.displayName}
+                                </div>
+                                <div className="text-[11px] text-[#8E8E93] truncate">
+                                  {u.username} • {u.loginCount} acesso(s)
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-xs font-bold text-[#007AFF] tabular-nums">
+                                {u.totalActions.toLocaleString('pt-BR')} ações
+                              </span>
+                              <ChevronRight className="w-3.5 h-3.5 text-[#8E8E93]" />
+                            </div>
+                          </div>
+
+                          <div className="mt-2 h-1.5 w-full rounded-full bg-black/[0.06] dark:bg-white/[0.08] overflow-hidden">
+                            <div className="h-full rounded-full bg-[#007AFF]" style={{ width: `${barPct}%` }} />
+                          </div>
+
+                          {topCats.length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-1">
+                              {topCats.map(([cat, cnt]) => (
+                                <span
+                                  key={cat}
+                                  className="px-1.5 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-[10px] font-medium text-slate-700 dark:text-slate-300"
+                                >
+                                  {cat}: {cnt}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    });
+                  })()}
+                </div>
+              )}
+            </AdminCard>
+
+            {/* Detalhamento do Usuário Selecionado */}
+            <AdminCard className="lg:col-span-5 p-4 space-y-3">
+              {!selectedDashboardUser ? (
+                <div className="py-12 text-center text-xs text-[#8E8E93]">
+                  Selecione um usuário no ranking para ver o detalhamento.
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <StatusDot status={selectedDashboardUser.isOnline ? 'online' : 'offline'} />
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {selectedDashboardUser.displayName}
+                        </h4>
+                      </div>
+                      <p className="text-[11px] text-[#8E8E93] mt-0.5">
+                        {selectedDashboardUser.username} • {selectedDashboardUser.role}
+                      </p>
+                    </div>
+                    <Badge variant="accent">
+                      {selectedDashboardUser.totalActions.toLocaleString('pt-BR')} ações
+                    </Badge>
+                  </div>
+
+                  {/* Mini gráfico dos últimos 14 dias do usuário */}
+                  <div className="p-2.5 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+                      Frequência nos últimos 14 dias
+                    </div>
+                    <div className="flex items-end gap-1 h-14">
+                      {(() => {
+                        const maxU = Math.max(1, ...selectedDashboardUser.dailyCounts.map(d => d.count));
+                        return selectedDashboardUser.dailyCounts.map(d => {
+                          const h = Math.max(6, Math.round((d.count / maxU) * 100));
+                          return (
+                            <div
+                              key={d.dateKey}
+                              className="flex-1 rounded-t bg-[#007AFF]"
+                              style={{ height: `${d.count === 0 ? 5 : h}%`, opacity: d.count === 0 ? 0.18 : 0.9 }}
+                              title={`${d.label}: ${d.count} ações`}
+                            />
+                          );
+                        });
+                      })()}
+                    </div>
+                  </div>
+
+                  {/* Breakdown por categoria */}
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+                      O que mais faz no sistema
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {Object.entries(selectedDashboardUser.categories)
+                        .sort((a, b) => b[1] - a[1])
+                        .map(([cat, count]) => (
+                          <div
+                            key={cat}
+                            className="px-2.5 py-1.5 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] flex items-center justify-between text-[11px]"
+                          >
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">{cat}</span>
+                            <span className="font-mono font-bold text-[#007AFF]">{count}</span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+
+                  {/* Últimas ações */}
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+                      Atividades recentes
+                    </div>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1 custom-scrollbar">
+                      {selectedDashboardUser.recentLogs.map(rl => (
+                        <div
+                          key={rl.id}
+                          className="p-2 rounded-xl bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.06] text-[11px]"
+                        >
+                          <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                            {rl.action}
+                          </div>
+                          <div className="text-[10px] text-[#8E8E93] flex items-center gap-1.5 mt-0.5">
+                            <span className="font-mono">{rl.formattedDate}</span>
+                            <span>• {rl.category}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserFilter(selectedDashboardUser.userKey);
+                      setPeriodFilter(dashPeriod);
+                      setVisibleCount(100);
+                      setSectionMode('activity');
+                    }}
+                    className="w-full py-2.5 px-3 rounded-xl bg-[#007AFF] hover:bg-[#007AFF]/90 text-white text-xs font-semibold cursor-pointer transition-colors"
+                  >
+                    Ver todas as atividades de {selectedDashboardUser.displayName}
+                  </button>
+                </>
+              )}
+            </AdminCard>
+          </div>
+        </div>
+      ) : sectionMode === 'activity' ? (
         <>
           {/* Barra de Ações e Contador (sem título repetido) */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
@@ -417,8 +813,42 @@ export const AdminActivitySection: React.FC<AdminActivitySectionProps> = ({
               placeholder="Buscar por ação, detalhes ou usuário..."
             />
 
-            {/* Linha de Controles: Categoria e Período */}
+            {/* Linha de Controles: Usuário, Categoria e Período */}
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-xs font-semibold text-[#6C6C70] dark:text-[#98989D] flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5" /> Usuário:
+                </span>
+                <select
+                  value={userFilter}
+                  onChange={(e) => {
+                    setUserFilter(e.target.value);
+                    setVisibleCount(100);
+                  }}
+                  aria-label="Filtrar por usuário"
+                  className="min-h-[32px] px-2.5 py-1 rounded-full bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.08] dark:border-white/[0.08] text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none cursor-pointer max-w-[200px]"
+                >
+                  <option value="TODOS" className="bg-white dark:bg-[#1c1c1e]">Todos os usuários ({allUserOptions.length})</option>
+                  {allUserOptions.map(u => (
+                    <option key={u.userKey} value={u.userKey} className="bg-white dark:bg-[#1c1c1e]">
+                      {u.displayName} ({u.totalActions})
+                    </option>
+                  ))}
+                </select>
+                {userFilter !== 'TODOS' && (
+                  <button
+                    type="button"
+                    onClick={() => setUserFilter('TODOS')}
+                    className="p-1 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/10 text-slate-500 cursor-pointer"
+                    title="Limpar filtro de usuário"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="h-4 w-px bg-black/[0.08] dark:bg-white/[0.08] mx-1 hidden sm:block shrink-0" />
+
               <div className="flex items-center gap-1 overflow-x-auto pb-1 max-w-full">
                 <span className="text-xs font-semibold text-[#6C6C70] dark:text-[#98989D] mr-1 shrink-0 flex items-center gap-1">
                   <Filter className="w-3.5 h-3.5" /> Categoria:
@@ -427,7 +857,10 @@ export const AdminActivitySection: React.FC<AdminActivitySectionProps> = ({
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setCategoryFilter(cat)}
+                    onClick={() => {
+                      setCategoryFilter(cat);
+                      setVisibleCount(100);
+                    }}
                     className={`min-h-[32px] px-3 py-1 rounded-full text-xs font-semibold cursor-pointer shrink-0 transition-colors ${
                       categoryFilter === cat
                         ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
@@ -449,7 +882,10 @@ export const AdminActivitySection: React.FC<AdminActivitySectionProps> = ({
                   <button
                     key={p}
                     type="button"
-                    onClick={() => setPeriodFilter(p)}
+                    onClick={() => {
+                      setPeriodFilter(p);
+                      setVisibleCount(100);
+                    }}
                     className={`min-h-[32px] px-3 py-1 rounded-full text-xs font-semibold cursor-pointer shrink-0 transition-colors ${
                       periodFilter === p
                         ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
@@ -471,41 +907,52 @@ export const AdminActivitySection: React.FC<AdminActivitySectionProps> = ({
                 <p className="text-xs font-semibold">Nenhum evento registrado com os filtros selecionados.</p>
               </div>
             ) : (
-              filteredLogs.map(log => {
-                const userConf = userSessions[log.sessionId];
-                const displayName = userConf?.customName || log.sessionId;
+              <>
+                {filteredLogs.slice(0, visibleCount).map(log => {
+                  const userConf = userSessions[log.sessionId];
+                  const identity = resolveLogUserIdentity(log, registeredUsers, userSessions);
 
-                return (
-                  <div
-                    key={log.id}
-                    className="p-3.5 bg-white dark:bg-[#1C1C1E] rounded-2xl border border-black/[0.08] dark:border-white/[0.08] flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-slate-900 dark:text-white">
-                          {log.action}
-                        </span>
-                        {renderCategoryBadge(log.category)}
-                        {log.actorId && (
-                          <Badge variant="neutral">
-                            {userConf?.isAnonymous ? 'Visitante' : isMaster && log.userRole === 'master' ? 'Master' : log.userRole === 'manager' ? 'Gerente' : 'Conta'}
-                          </Badge>
-                        )}
-                      </div>
-
-                      <div className="text-xs text-[#6C6C70] dark:text-[#98989D] flex items-center gap-2 flex-wrap">
-                        <span className="font-mono">{log.formattedDate}</span>
-                        <span>• @{displayName}</span>
-                        {log.details && (
-                          <span className="truncate max-w-xs sm:max-w-md text-slate-700 dark:text-slate-300">
-                            • {log.details}
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-3.5 bg-white dark:bg-[#1C1C1E] rounded-2xl border border-black/[0.08] dark:border-white/[0.08] flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {log.action}
                           </span>
-                        )}
+                          {renderCategoryBadge(log.category)}
+                          {log.actorId && (
+                            <Badge variant="neutral">
+                              {userConf?.isAnonymous ? 'Visitante' : isMaster && log.userRole === 'master' ? 'Master' : log.userRole === 'manager' ? 'Gerente' : 'Conta'}
+                            </Badge>
+                          )}
+                        </div>
+
+                        <div className="text-xs text-[#6C6C70] dark:text-[#98989D] flex items-center gap-2 flex-wrap">
+                          <span className="font-mono">{log.formattedDate}</span>
+                          <span>• {identity.displayName}</span>
+                          {log.details && (
+                            <span className="truncate max-w-xs sm:max-w-md text-slate-700 dark:text-slate-300">
+                              • {log.details}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })
+                  );
+                })}
+                {filteredLogs.length > visibleCount && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount(v => v + 100)}
+                    className="w-full py-2.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1] text-xs font-semibold text-[#007AFF] cursor-pointer transition-colors"
+                  >
+                    Mostrar mais ({Math.min(100, filteredLogs.length - visibleCount)} de {filteredLogs.length - visibleCount} restantes)
+                  </button>
+                )}
+              </>
             )}
           </div>
         </>

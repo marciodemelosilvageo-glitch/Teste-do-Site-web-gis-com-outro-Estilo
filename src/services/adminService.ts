@@ -2414,17 +2414,35 @@ export const getActivityLogs = (): ActivityLog[] => {
   }
 };
 
-// Obter todos os logs de atividade diretamente do Supabase em tempo real (Sincronizado na Nuvem)
-export const getActivityLogsAsync = async (): Promise<ActivityLog[]> => {
+// Obter todos os logs de atividade diretamente do Supabase em tempo real (paginado além do limite de 1000 do PostgREST)
+export const getActivityLogsAsync = async (maxRows: number = 10000): Promise<ActivityLog[]> => {
   try {
-    const { data, error } = await supabase
-      .from('webgis_logs')
-      .select('*')
-      .order('timestamp', { ascending: false })
-      .limit(1000);
+    const pageSize = 1000;
+    const allRows: any[] = [];
+    let from = 0;
 
-    if (!error && data && data.length > 0) {
-      const logs: ActivityLog[] = data.map((row: any) => ({
+    while (allRows.length < maxRows) {
+      const to = Math.min(from + pageSize - 1, maxRows - 1);
+      const { data, error } = await supabase
+        .from('webgis_logs')
+        .select('*')
+        .order('timestamp', { ascending: false })
+        .range(from, to);
+
+      if (error) {
+        if (allRows.length === 0) throw error;
+        break;
+      }
+
+      if (!data || data.length === 0) break;
+      allRows.push(...data);
+
+      if (data.length < pageSize) break;
+      from += pageSize;
+    }
+
+    if (allRows.length > 0) {
+      const logs: ActivityLog[] = allRows.map((row: any) => ({
         id: row.id,
         timestamp: row.timestamp,
         formattedDate: row.formatted_date,
@@ -2435,7 +2453,11 @@ export const getActivityLogsAsync = async (): Promise<ActivityLog[]> => {
         sessionId: row.session_id,
         actorId: row.actor_id || undefined,
       }));
-      localStorage.setItem(STORAGE_KEYS.ACTIVITY_LOGS, JSON.stringify(logs));
+      try {
+        localStorage.setItem(STORAGE_KEYS.ACTIVITY_LOGS, JSON.stringify(logs.slice(0, 1000)));
+      } catch {
+        // Ignora erro de cota do localStorage mantendo os dados em memória
+      }
       return logs;
     }
   } catch (e) {
