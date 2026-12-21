@@ -85,7 +85,6 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
 
   const visibleSessionsList = useMemo(() => {
     const all = Object.values(userSessions);
-    if (isMaster) return all;
     const masterIds = new Set(
       registeredUsers
         .filter((u) => {
@@ -94,12 +93,59 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
         })
         .map((u) => u.id)
     );
-    return all.filter((s) => {
-      const r = ((s.role as string) || '').toLowerCase();
-      if (r === 'master' || r === 'admin') return false;
-      if (s.authUid && masterIds.has(s.authUid)) return false;
-      return true;
+    const filtered = isMaster
+      ? all
+      : all.filter((s) => {
+          const r = ((s.role as string) || '').toLowerCase();
+          if (r === 'master' || r === 'admin') return false;
+          if (s.authUid && masterIds.has(s.authUid)) return false;
+          return true;
+        });
+
+    let localAnonSet = new Set<string>();
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('webgis_local_anon_sessions');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) localAnonSet = new Set(parsed);
+        }
+      } catch {}
+    }
+
+    // Consolidar linhas da mesma conta (authUid) ou do mesmo dispositivo visitante
+    const grouped = new Map<string, UserSessionConfig>();
+    filtered.forEach((s) => {
+      const isAnon = Boolean(s.isAnonymous || (s.role as string) === 'visitor');
+      let groupKey: string;
+      if (!isAnon && s.authUid) {
+        groupKey = `acct:${s.authUid}`;
+      } else if (isAnon && localAnonSet.has(s.sessionId)) {
+        groupKey = 'anon:this_device';
+      } else if (isAnon && s.ipAddress) {
+        groupKey = `anon:${s.ipAddress}:${s.device || ''}`;
+      } else if (!isAnon && s.customName) {
+        groupKey = `name:${s.customName.toLowerCase()}:${s.role}`;
+      } else {
+        groupKey = `raw:${s.sessionId}`;
+      }
+
+      const prev = grouped.get(groupKey);
+      if (!prev) {
+        grouped.set(groupKey, { ...s });
+      } else {
+        const prevTime = new Date(prev.lastSeen).getTime() || 0;
+        const currTime = new Date(s.lastSeen).getTime() || 0;
+        const newest = currTime >= prevTime ? s : prev;
+        grouped.set(groupKey, {
+          ...newest,
+          loginCount: (prev.loginCount || 1) + (s.loginCount || 1),
+          isOnline: Boolean(prev.isOnline || s.isOnline),
+        });
+      }
     });
+
+    return Array.from(grouped.values());
   }, [userSessions, registeredUsers, isMaster]);
 
   const visibleLogs = useMemo(() => {

@@ -2049,18 +2049,31 @@ export const saveUserSessionConfig = (sessionId: string, updates: Partial<UserSe
         authData?.session?.user?.app_metadata?.provider === 'anonymous'
       );
 
-      // OBJETIVO 3: Garantir que o session_id corresponda ao usuário autenticado atual.
-      // Quando for visitante ou quando o auth_uid for diferente do gravado, deriva do currentUid
-      let effectiveSessionId = sessionId;
-      if (isAnonymous || (initialMerged.authUid && initialMerged.authUid !== currentUid)) {
-        effectiveSessionId = currentUid;
-        try {
-          sessionStorage.setItem(STORAGE_KEYS.SESSION_ID, effectiveSessionId);
-        } catch {}
+      // OBJETIVO 3: Garantir que o session_id corresponda ao usuário autenticado atual (currentUid).
+      // Assim, a mesma conta autenticada sempre reutiliza a mesma linha no banco (não cria 2 dispositivos ao relogar).
+      const effectiveSessionId = currentUid;
+      if (effectiveSessionId !== sessionId) {
+        delete sessions[sessionId];
       }
+      try {
+        sessionStorage.setItem(STORAGE_KEYS.SESSION_ID, effectiveSessionId);
+        if (isAnonymous) {
+          const rawAnonList = localStorage.getItem('webgis_local_anon_sessions');
+          const anonList: string[] = rawAnonList ? JSON.parse(rawAnonList) : [];
+          if (!anonList.includes(effectiveSessionId)) {
+            localStorage.setItem('webgis_local_anon_sessions', JSON.stringify([...anonList.slice(-19), effectiveSessionId]));
+          }
+        }
+      } catch {}
 
+      const existingForEffective = sessions[effectiveSessionId];
       const targetSession: UserSessionConfig = {
         ...initialMerged,
+        ...(existingForEffective ? {
+          firstSeen: existingForEffective.firstSeen || initialMerged.firstSeen,
+          formattedFirstSeen: existingForEffective.formattedFirstSeen || initialMerged.formattedFirstSeen,
+          loginCount: Math.max(existingForEffective.loginCount || 1, initialMerged.loginCount || 1),
+        } : {}),
         sessionId: effectiveSessionId,
         authUid: currentUid,
         isAnonymous,
