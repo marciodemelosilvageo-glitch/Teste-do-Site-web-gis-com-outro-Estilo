@@ -1,10 +1,11 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Users,
   Clock,
   Activity,
   AlertTriangle,
   ArrowRight,
+  ChevronLeft,
   Plus,
   Download,
   Smartphone,
@@ -72,6 +73,8 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
   onOpenCreateUser,
   onExportLogsCSV
 }) => {
+  const [activeDrilldown, setActiveDrilldown] = useState<'active_now' | 'total_access' | null>(null);
+
   const visibleUsers = useMemo(() => {
     if (isMaster) return registeredUsers;
     return registeredUsers.filter((u) => {
@@ -104,21 +107,32 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
   }, [logs, isMaster, registeredUsers, userSessions]);
 
   // 1. Usuários ativos agora (telemetria confiável do servidor: isOnline === true ou sinal nos últimos 3 min)
-  const activeNowCount = useMemo(() => {
+  const activeSessionsList = useMemo(() => {
     const threeMinAgo = Date.now() - 3 * 60 * 1000;
-    const activeSessions = visibleSessionsList.filter(s => {
-      if (s.isOnline !== undefined) return s.isOnline;
-      const ts = new Date(s.lastSeen).getTime();
-      return !isNaN(ts) && ts >= threeMinAgo;
-    });
-    return Math.max(1, activeSessions.length);
+    return visibleSessionsList
+      .filter(s => {
+        if (s.isOnline !== undefined) return s.isOnline;
+        const ts = new Date(s.lastSeen).getTime();
+        return !isNaN(ts) && ts >= threeMinAgo;
+      })
+      .sort((a, b) => new Date(b.lastSeen).getTime() - new Date(a.lastSeen).getTime());
   }, [visibleSessionsList]);
+
+  const activeNowCount = Math.max(1, activeSessionsList.length);
 
   // 2. Total de visitas / acessos acumulados
   const totalVisitsCount = useMemo(() => {
     const sum = visibleSessionsList.reduce((acc, s) => acc + (s.loginCount || 1), 0);
     return Math.max(sum, visibleSessionsList.length, visibleUsers.length);
   }, [visibleSessionsList, visibleUsers]);
+
+  const sortedAccessSessions = useMemo(() => {
+    return [...visibleSessionsList].sort((a, b) => {
+      const diff = (b.loginCount || 1) - (a.loginCount || 1);
+      if (diff !== 0) return diff;
+      return new Date(b.lastSeen).getTime() - new Date(a.lastSeen).getTime();
+    });
+  }, [visibleSessionsList]);
 
   // 3. Usuários bloqueados
   const blockedUsers = useMemo(() => {
@@ -162,6 +176,145 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
       .slice(0, 6);
   }, [visibleSessionsList]);
 
+  if (activeDrilldown === 'active_now') {
+    return (
+      <div className="space-y-4 animate-fadeIn">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveDrilldown(null)}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] flex items-center gap-1 cursor-pointer transition-colors"
+          >
+            <ChevronLeft className="w-4 h-4 -ml-0.5" />
+            <span>Voltar</span>
+          </button>
+          <span className="text-xs font-medium text-[#6C6C70] dark:text-[#98989D]">
+            Ativos Agora ({activeSessionsList.length})
+          </span>
+        </div>
+
+        <AdminCard className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6C6C70] dark:text-[#98989D]">
+              Usuários e Dispositivos Ativos Agora
+            </h3>
+            <div className="flex items-center gap-1.5 text-xs text-[#8E8E93]">
+              <StatusDot status="online" ping />
+              <span>Últimos 3 min</span>
+            </div>
+          </div>
+
+          {activeSessionsList.length === 0 ? (
+            <p className="text-xs text-[#8E8E93] py-6 text-center">
+              Nenhuma outra sessão ativa nos últimos 3 minutos.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {activeSessionsList.map((s) => (
+                <div
+                  key={s.sessionId}
+                  className="p-3 bg-black/[0.02] dark:bg-white/[0.03] rounded-xl border border-black/[0.04] dark:border-white/[0.06] space-y-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <StatusDot status="online" ping />
+                      <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {s.customName || 'Visitante'}
+                      </span>
+                    </div>
+                    <Badge variant={s.isAnonymous ? 'neutral' : 'accent'}>
+                      {s.isAnonymous ? 'Anônimo' : s.role === 'master' ? 'Master' : s.role === 'manager' ? 'Gerente' : 'Conta'}
+                    </Badge>
+                  </div>
+                  <div className="text-[11px] text-[#6C6C70] dark:text-[#98989D] space-y-0.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#8E8E93]">Aparelho:</span>
+                      <span className="font-medium text-slate-700 dark:text-slate-300 truncate max-w-[150px]">
+                        {s.device || 'Navegador Web'}
+                      </span>
+                    </div>
+                    {s.ipAddress && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#8E8E93]">IP:</span>
+                        <span className="font-mono text-slate-600 dark:text-slate-400">{s.ipAddress}</span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between pt-1 border-t border-black/[0.04] dark:border-white/[0.04]">
+                      <span className="text-[#8E8E93]">Último sinal:</span>
+                      <span className="font-mono text-[10px]">{s.formattedLastSeen || s.lastSeen}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </AdminCard>
+      </div>
+    );
+  }
+
+  if (activeDrilldown === 'total_access') {
+    return (
+      <div className="space-y-4 animate-fadeIn">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveDrilldown(null)}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-xs font-semibold text-[#007AFF] dark:text-[#0A84FF] flex items-center gap-1 cursor-pointer transition-colors"
+          >
+            <ChevronLeft className="w-4 h-4 -ml-0.5" />
+            <span>Voltar</span>
+          </button>
+          <span className="text-xs font-medium text-[#6C6C70] dark:text-[#98989D]">
+            {totalVisitsCount} acessos • {visibleSessionsList.length} dispositivos
+          </span>
+        </div>
+
+        <AdminCard className="space-y-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6C6C70] dark:text-[#98989D]">
+            Detalhamento de Acessos Totais por Usuário / Dispositivo
+          </h3>
+
+          {sortedAccessSessions.length === 0 ? (
+            <p className="text-xs text-[#8E8E93] py-6 text-center">Nenhum acesso registrado ainda.</p>
+          ) : (
+            <div className="space-y-2">
+              {sortedAccessSessions.map((s) => (
+                <div
+                  key={s.sessionId}
+                  className="p-3 bg-black/[0.02] dark:bg-white/[0.03] rounded-xl border border-black/[0.04] dark:border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <StatusDot status={s.isOnline ? 'online' : 'offline'} ping={s.isOnline} />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {s.customName || 'Visitante'}
+                        </span>
+                        <Badge variant={s.isAnonymous ? 'neutral' : 'accent'}>
+                          {s.isAnonymous ? 'Anônimo' : s.role === 'master' ? 'Master' : s.role === 'manager' ? 'Gerente' : 'Conta'}
+                        </Badge>
+                      </div>
+                      <div className="text-[11px] text-[#8E8E93] mt-0.5 flex items-center gap-2 flex-wrap">
+                        <span>{s.device || 'Navegador Web'}</span>
+                        {s.ipAddress && <span className="font-mono">• {s.ipAddress}</span>}
+                        <span>• Último acesso: {s.formattedLastSeen || s.lastSeen}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 font-semibold text-[#007AFF] dark:text-[#0A84FF] tabular-nums">
+                    {(s.loginCount || 1).toLocaleString('pt-BR')} acesso(s)
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </AdminCard>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 animate-fadeIn">
       {/* Ações Rápidas alinhadas à direita no topo do conteúdo */}
@@ -195,7 +348,10 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
       {/* Cartões de Métricas Apple (Números semibold, ícones monocromáticos cinza) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {/* Cartão 1: Ativos Agora */}
-        <AdminCard>
+        <AdminCard
+          onClick={() => setActiveDrilldown('active_now')}
+          hoverable
+        >
           <div className="flex items-center justify-between text-[#6C6C70] dark:text-[#98989D] mb-2 select-none">
             <span className="text-xs font-medium">Ativos Agora</span>
             <StatusDot status="online" ping />
@@ -203,14 +359,20 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           <div className="text-[28px] font-semibold text-slate-900 dark:text-slate-100 tracking-tight leading-none">
             {activeNowCount}
           </div>
-          <div className="text-xs text-[#8E8E93] dark:text-[#8E8E93] mt-2 flex items-center gap-1.5 select-none">
-            <Clock className="w-3.5 h-3.5" strokeWidth={1.6} />
-            <span>Últimos 3 minutos (sinal do servidor)</span>
+          <div className="text-xs text-[#8E8E93] dark:text-[#8E8E93] mt-2 flex items-center justify-between select-none">
+            <span className="flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5" strokeWidth={1.6} />
+              <span>Últimos 3 minutos</span>
+            </span>
+            <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.6} />
           </div>
         </AdminCard>
 
         {/* Cartão 2: Acessos Totais */}
-        <AdminCard>
+        <AdminCard
+          onClick={() => setActiveDrilldown('total_access')}
+          hoverable
+        >
           <div className="flex items-center justify-between text-[#6C6C70] dark:text-[#98989D] mb-2 select-none">
             <span className="text-xs font-medium">Acessos Totais</span>
             <Users className="w-4 h-4 text-[#8E8E93]" strokeWidth={1.6} />
@@ -218,14 +380,20 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           <div className="text-[28px] font-semibold text-slate-900 dark:text-slate-100 tracking-tight leading-none">
             {totalVisitsCount}
           </div>
-          <div className="text-xs text-[#8E8E93] dark:text-[#8E8E93] mt-2 flex items-center gap-1.5 select-none">
-            <Smartphone className="w-3.5 h-3.5" strokeWidth={1.6} />
-            <span>{visibleSessionsList.length} dispositivos</span>
+          <div className="text-xs text-[#8E8E93] dark:text-[#8E8E93] mt-2 flex items-center justify-between select-none">
+            <span className="flex items-center gap-1.5">
+              <Smartphone className="w-3.5 h-3.5" strokeWidth={1.6} />
+              <span>{visibleSessionsList.length} dispositivos</span>
+            </span>
+            <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.6} />
           </div>
         </AdminCard>
 
         {/* Cartão 3: Atividades Registradas */}
-        <AdminCard>
+        <AdminCard
+          onClick={() => onNavigateToSection('activity')}
+          hoverable
+        >
           <div className="flex items-center justify-between text-[#6C6C70] dark:text-[#98989D] mb-2 select-none">
             <span className="text-xs font-medium">Atividades</span>
             <Activity className="w-4 h-4 text-[#8E8E93]" strokeWidth={1.6} />
@@ -233,8 +401,9 @@ export const AdminOverviewSection: React.FC<AdminOverviewSectionProps> = ({
           <div className="text-[28px] font-semibold text-slate-900 dark:text-slate-100 tracking-tight leading-none">
             {visibleLogs.length}
           </div>
-          <div className="text-xs text-[#8E8E93] dark:text-[#8E8E93] mt-2 select-none">
-            Eventos auditados
+          <div className="text-xs text-[#8E8E93] dark:text-[#8E8E93] mt-2 flex items-center justify-between select-none">
+            <span>Eventos auditados</span>
+            <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.6} />
           </div>
         </AdminCard>
 
