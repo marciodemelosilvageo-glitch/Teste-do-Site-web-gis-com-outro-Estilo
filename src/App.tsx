@@ -3023,7 +3023,7 @@ export default function App() {
     return pointOrigem;
   }, [cnefeExternalResult]);
 
-  const handlePlottedPointClickImpl = (index: number, point: any, marker: any) => {
+  const handlePlottedPointClickImpl = (index: number, point: any, marker: any, options?: { multiSelect?: boolean }) => {
     const raw = point.rawAddress || {};
     const estabRaw = raw.estabelecimento || raw.ESTABELECIMENTO || raw['Identificação do estabelecimento'] || '';
     const enderecoRaw = raw.endereco || raw.ENDERECO || point.label || '';
@@ -3059,9 +3059,19 @@ export default function App() {
       }
     };
 
+    const isMulti = Boolean(options?.multiSelect);
+
     setSelectedFeatures(prev => {
-      const filtered = prev.filter(f => f.id !== plotFeatureId);
-      return [...filtered, plotFeature];
+      if (isMulti) {
+        const alreadySelected = prev.some(f => f.id === plotFeatureId);
+        if (alreadySelected) {
+          return prev.filter(f => f.id !== plotFeatureId);
+        }
+        return [...prev, plotFeature];
+      }
+      // Clique simples: desseleciona os demais pontos plotados e seleciona apenas o clicado
+      const withoutPlotted = prev.filter(f => !(f.id && f.id.startsWith('plot-')));
+      return [...withoutPlotted, plotFeature];
     });
 
     if (can('tool:feature_specs')) {
@@ -3070,9 +3080,25 @@ export default function App() {
   };
   const handlePlottedPointClickRef = useRef(handlePlottedPointClickImpl);
   handlePlottedPointClickRef.current = handlePlottedPointClickImpl;
-  const handlePlottedPointClick = useCallback((index: number, point: any, marker: any) => {
-    handlePlottedPointClickRef.current(index, point, marker);
+  const handlePlottedPointClick = useCallback((index: number, point: any, marker: any, options?: { multiSelect?: boolean }) => {
+    handlePlottedPointClickRef.current(index, point, marker, options);
   }, []);
+
+  // Chaves dos pontos plotados atualmente selecionados no mapa (para destacar e subir ao topo na tabela CNEFE)
+  const selectedPlottedRowKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (let i = selectedFeatures.length - 1; i >= 0; i--) {
+      const feat = selectedFeatures[i];
+      if (!feat.id || !feat.id.startsWith('plot-')) continue;
+      const fromProps = feat.properties ? getStableAddressId(feat.properties) : null;
+      const fromId = feat.id.slice(5);
+      const key = fromProps || fromId;
+      if (key && !keys.includes(key)) {
+        keys.push(key);
+      }
+    }
+    return keys;
+  }, [selectedFeatures]);
 
   const handleSearchPolygonAddressesRef = useRef(handleSearchPolygonAddresses);
   handleSearchPolygonAddressesRef.current = handleSearchPolygonAddresses;
@@ -4192,6 +4218,7 @@ export default function App() {
               allowedColumns={effectiveSession?.addressColumnsPermissions}
               hasPlottedMarkers={!!(searchCoordinates && searchCoordinates.length > 0)}
               searchCoordinates={searchCoordinates}
+              selectedPlottedRowKeys={selectedPlottedRowKeys}
               isSearchingExternal={isAddressSearching || isHospitalSearching}
               onSearchStateChange={setHasCnefeResults}
             />
@@ -4446,6 +4473,7 @@ export default function App() {
               allowedColumns={effectiveSession?.addressColumnsPermissions}
               hasPlottedMarkers={!!(searchCoordinates && searchCoordinates.length > 0)}
               searchCoordinates={searchCoordinates}
+              selectedPlottedRowKeys={selectedPlottedRowKeys}
               isSearchingExternal={isAddressSearching || isHospitalSearching}
               onSearchStateChange={setHasCnefeResults}
             />

@@ -51,6 +51,7 @@ interface IbgeSearchPanelProps {
   isMaximized?: boolean;
   hasPlottedMarkers?: boolean;
   searchCoordinates?: Array<{ lat: number; lng: number; rawAddress?: any; rowKey?: string; plotId?: string }> | null;
+  selectedPlottedRowKeys?: string[];
   isExternalSearching?: boolean;
   isMobile?: boolean;
   onSearchStateChange?: (hasResults: boolean) => void;
@@ -226,6 +227,7 @@ interface IbgeTableRowProps {
   columnWidths: Record<string, number>;
   onPlotAddress: (address: any, options?: { multiSelect?: boolean }) => void;
   isSelected?: boolean;
+  isMapHighlighted?: boolean;
   isMobile?: boolean;
 }
 
@@ -236,6 +238,7 @@ const IbgeTableRow = React.memo<IbgeTableRowProps>(({
   columnWidths,
   onPlotAddress,
   isSelected = false,
+  isMapHighlighted = false,
   isMobile = false,
 }) => {
   // Memoizar também o cálculo dos valores exibidos por linha para não reexecutar getFormattedDisplayValue a cada render
@@ -271,9 +274,11 @@ const IbgeTableRow = React.memo<IbgeTableRowProps>(({
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       className={`transition-colors cursor-pointer group outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#007AFF] ${
-        isSelected
-          ? 'bg-[#007AFF]/15 dark:bg-[#007AFF]/25 border-l-[3px] border-[#007AFF]'
-          : 'hover:bg-[#007AFF]/[0.05] dark:hover:bg-[#007AFF]/[0.10]'
+        isMapHighlighted
+          ? 'bg-[#003CFF]/20 dark:bg-[#0055FF]/35 border-l-4 border-[#003CFF] ring-1 ring-inset ring-[#003CFF]/40 font-semibold'
+          : isSelected
+            ? 'bg-[#007AFF]/15 dark:bg-[#007AFF]/25 border-l-[3px] border-[#007AFF]'
+            : 'hover:bg-[#007AFF]/[0.05] dark:hover:bg-[#007AFF]/[0.10]'
       }`}
       title={isMobile
         ? (isSelected ? 'Toque para remover este endereço do mapa' : 'Toque para destacar este endereço no mapa')
@@ -281,9 +286,11 @@ const IbgeTableRow = React.memo<IbgeTableRowProps>(({
       }
     >
       <td className={`px-3 py-2.5 text-center font-bold sticky left-0 z-10 shadow-r border-r border-black/5 dark:border-white/10 select-none text-[11px] ${
-        isSelected
-          ? 'bg-[#007AFF]/20 text-[#007AFF] dark:text-[#64D2FF]'
-          : 'text-slate-400 dark:text-slate-500 bg-white/95 dark:bg-[#1c1c1e]/95 group-hover:bg-[#007AFF]/[0.05] dark:group-hover:bg-[#007AFF]/[0.10]'
+        isMapHighlighted
+          ? 'bg-[#003CFF] text-white'
+          : isSelected
+            ? 'bg-[#007AFF]/20 text-[#007AFF] dark:text-[#64D2FF]'
+            : 'text-slate-400 dark:text-slate-500 bg-white/95 dark:bg-[#1c1c1e]/95 group-hover:bg-[#007AFF]/[0.05] dark:group-hover:bg-[#007AFF]/[0.10]'
       }`}>
         {index + 1}
       </td>
@@ -315,6 +322,7 @@ const IbgeSearchPanelComponent: React.FC<IbgeSearchPanelProps> = ({
   isMaximized = false,
   hasPlottedMarkers = false,
   searchCoordinates,
+  selectedPlottedRowKeys,
   isExternalSearching = false,
   isMobile = false,
   onSearchStateChange,
@@ -1074,6 +1082,23 @@ const IbgeSearchPanelComponent: React.FC<IbgeSearchPanelProps> = ({
     return set;
   }, [searchCoordinates, selectedRowKey]);
 
+  const mapHighlightedRowOrder = useMemo(() => {
+    const order: Record<string, number> = {};
+    if (selectedPlottedRowKeys && selectedPlottedRowKeys.length > 0) {
+      selectedPlottedRowKeys.forEach((key, idx) => {
+        order[key] = idx;
+      });
+    }
+    return order;
+  }, [selectedPlottedRowKeys]);
+
+  const tableScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (selectedPlottedRowKeys && selectedPlottedRowKeys.length > 0 && tableScrollContainerRef.current) {
+      tableScrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [selectedPlottedRowKeys]);
+
   // Handler para selecionar a linha e plotar/desplotar o ponto
   const handleSelectAndPlot = useCallback((row: any, options?: { multiSelect?: boolean }) => {
     const key = getStableAddressId(row);
@@ -1121,8 +1146,27 @@ const IbgeSearchPanelComponent: React.FC<IbgeSearchPanelProps> = ({
       });
     }
 
+    // 3. Promove para o topo da tabela os pontos selecionados no mapa (mantendo ordem dos mais recentes no topo)
+    if (Object.keys(mapHighlightedRowOrder).length > 0 && list.length > 1) {
+      const highlighted: Array<{ row: any; rank: number }> = [];
+      const rest: any[] = [];
+      for (const row of list) {
+        const key = getStableAddressId(row);
+        const rank = key != null ? mapHighlightedRowOrder[key] : undefined;
+        if (rank !== undefined) {
+          highlighted.push({ row, rank });
+        } else {
+          rest.push(row);
+        }
+      }
+      if (highlighted.length > 0) {
+        highlighted.sort((a, b) => a.rank - b.rank);
+        list = [...highlighted.map(item => item.row), ...rest];
+      }
+    }
+
     return list;
-  }, [results, debouncedColumnFilters, sortConfig]);
+  }, [results, debouncedColumnFilters, sortConfig, mapHighlightedRowOrder]);
 
   const hasActiveColumnFilter = useMemo(
     () => Object.values(debouncedColumnFilters).some(text => Boolean(text && text.trim())),
@@ -2028,6 +2072,7 @@ const IbgeSearchPanelComponent: React.FC<IbgeSearchPanelProps> = ({
             {results.length > 0 ? (
               <>
                 <div 
+                  ref={tableScrollContainerRef}
                   style={isMobile ? {
                     height: 'calc(var(--cnefe-sheet-h, 55dvh) - 175px)',
                     minHeight: '180px',
@@ -2200,6 +2245,7 @@ const IbgeSearchPanelComponent: React.FC<IbgeSearchPanelProps> = ({
                           processedResults.map((row, i) => {
                             const rowKey = getStableAddressId(row);
                             const isSelected = rowKey != null && plottedRowKeys.has(rowKey);
+                            const isMapHighlighted = rowKey != null && mapHighlightedRowOrder[rowKey] !== undefined;
                             return (
                               <IbgeTableRow
                                 key={row.__rowKey || `${row.codigo_unico ?? 'cnefe'}_${i}`}
@@ -2209,6 +2255,7 @@ const IbgeSearchPanelComponent: React.FC<IbgeSearchPanelProps> = ({
                                 columnWidths={columnWidths}
                                 onPlotAddress={handleSelectAndPlot}
                                 isSelected={isSelected}
+                                isMapHighlighted={isMapHighlighted}
                                 isMobile={isMobile}
                               />
                             );

@@ -463,8 +463,8 @@ interface MapComponentProps {
     selectFeature: (layer: L.Layer, feature: any, sourceName: string) => void;
     removeMeasurePoint: (index: number) => void;
   }) => void;
-  searchCoordinates: Array<{ lat: number; lng: number; label?: string; details?: string[]; isCoordSearch?: boolean; origem?: string; rawAddress?: any }> | null;
-  onPlottedPointClick?: (index: number, point: any, marker: L.Marker | L.CircleMarker) => void;
+  searchCoordinates: Array<{ lat: number; lng: number; label?: string; details?: string[]; isCoordSearch?: boolean; origem?: string; rawAddress?: any; rowKey?: string; plotId?: string }> | null;
+  onPlottedPointClick?: (index: number, point: any, marker: L.Marker | L.CircleMarker, options?: { multiSelect?: boolean }) => void;
   onToggleMultiSelect: () => void;
   onMeasureChange?: (latlngs: L.LatLng[] | null) => void;
   measureHistory?: L.LatLng[] | null;
@@ -1955,7 +1955,7 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
   const allSearchMarkersRef = useRef<any[]>([]);
   const searchLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const plottedCanvasRendererRef = useRef<L.Canvas | null>(null);
-  const selectedPlottedIdRef = useRef<string | null>(null);
+  const selectedPlottedIdsRef = useRef<Set<string>>(new Set());
   const onPlottedPointClickRef = useRef(onPlottedPointClick);
   useEffect(() => {
     onPlottedPointClickRef.current = onPlottedPointClick;
@@ -3065,6 +3065,70 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
     });
   }, []);
 
+  // Aplica estilo visual de destaque (azul intenso) nos marcadores plotados selecionados
+  const applyPlottedMarkerVisualState = useCallback((
+    marker: any,
+    isSelected: boolean,
+    hasMultipleItems: boolean,
+    hasActiveSelection: boolean
+  ) => {
+    if (!marker) return;
+    if (marker.isCanvasMarker && typeof marker.setStyle === 'function') {
+      const baseColor = marker.baseFillColor || '#007AFF';
+      if (hasMultipleItems && hasActiveSelection) {
+        if (isSelected) {
+          marker.setStyle({
+            fillColor: '#003CFF',
+            color: '#FFFFFF',
+            radius: 10,
+            weight: 3,
+            fillOpacity: 1.0,
+            opacity: 1.0
+          });
+          if (typeof marker.bringToFront === 'function') marker.bringToFront();
+        } else {
+          marker.setStyle({
+            fillColor: baseColor,
+            color: '#FFFFFF',
+            radius: 5,
+            weight: 1,
+            fillOpacity: 0.32,
+            opacity: 0.4
+          });
+        }
+      } else {
+        marker.setStyle({
+          fillColor: isSelected ? '#003CFF' : baseColor,
+          color: '#FFFFFF',
+          radius: isSelected ? 10 : 6,
+          weight: isSelected ? 3 : 1.5,
+          fillOpacity: isSelected ? 1.0 : 0.92,
+          opacity: 1.0
+        });
+        if (isSelected && typeof marker.bringToFront === 'function') marker.bringToFront();
+      }
+      return;
+    }
+
+    if (typeof marker.setIcon === 'function' && marker._lastSelectedIconState !== isSelected) {
+      marker.setIcon(createCategoryPinIcon(marker.categoryOrigem, isSelected));
+      marker._lastSelectedIconState = isSelected;
+    }
+
+    if (hasMultipleItems && hasActiveSelection) {
+      if (isSelected) {
+        if (typeof marker.setOpacity === 'function') marker.setOpacity(1.0);
+        if (typeof marker.setZIndexOffset === 'function') marker.setZIndexOffset(1000);
+      } else {
+        if (typeof marker.setOpacity === 'function') marker.setOpacity(0.42);
+        if (typeof marker.setZIndexOffset === 'function') marker.setZIndexOffset(0);
+      }
+    } else {
+      if (typeof marker.setOpacity === 'function') marker.setOpacity(1.0);
+      if (typeof marker.setZIndexOffset === 'function') marker.setZIndexOffset(isSelected ? 1000 : 0);
+    }
+  }, []);
+
   // Função para renderizar progressivamente apenas os pontos de busca/CNEFE visíveis no viewport
   // Mantém 60 FPS mesmo com milhares de pontos plotados (ex: hospitais de um município inteiro)
   const updatePlottedViewport = useCallback(() => {
@@ -3086,14 +3150,15 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
       return;
     }
 
-    const activePlottedId = selectedPlottedIdRef.current;
+    const selectedPlottedIds = selectedPlottedIdsRef.current;
+    const hasActiveSelection = selectedPlottedIds.size > 0;
     const hasMultiple = allMarkers.length > 1;
 
     // Se houver apenas 1 ponto marcado (ex: busca individual ou clique em endereço único)
     if (allMarkers.length === 1) {
       const singleMarker = allMarkers[0];
-      if (typeof singleMarker.setOpacity === 'function') singleMarker.setOpacity(1.0);
-      if (typeof singleMarker.setZIndexOffset === 'function') singleMarker.setZIndexOffset(0);
+      const isSelected = hasActiveSelection && selectedPlottedIds.has((singleMarker as any).plotId);
+      applyPlottedMarkerVisualState(singleMarker, isSelected, false, hasActiveSelection);
       if (!layer.hasLayer(singleMarker)) {
         layer.clearLayers();
         layer.addLayer(singleMarker);
@@ -3125,51 +3190,16 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
     const nextVisible = new Set<any>();
     let count = 0;
 
-    const applyPlottedMarkerVisualState = (
-      marker: any,
-      isSelected: boolean,
-      hasMultipleItems: boolean,
-      hasActiveSelection: boolean
-    ) => {
-      if (!marker) return;
-      if (marker.isCanvasMarker && typeof marker.setStyle === 'function') {
-        if (hasMultipleItems && hasActiveSelection) {
-          if (isSelected) {
-            marker.setStyle({ radius: 9, weight: 2.5, fillOpacity: 1.0, opacity: 1.0 });
-            if (typeof marker.bringToFront === 'function') marker.bringToFront();
-          } else {
-            marker.setStyle({ radius: 5.5, weight: 1.2, fillOpacity: 0.35, opacity: 0.45 });
-          }
-        } else {
-          marker.setStyle({ radius: 6, weight: 1.5, fillOpacity: 0.92, opacity: 1.0 });
-        }
-        return;
-      }
-
-      if (hasMultipleItems && hasActiveSelection) {
-        if (isSelected) {
-          if (typeof marker.setOpacity === 'function') marker.setOpacity(1.0);
-          if (typeof marker.setZIndexOffset === 'function') marker.setZIndexOffset(1000);
-        } else {
-          if (typeof marker.setOpacity === 'function') marker.setOpacity(0.45);
-          if (typeof marker.setZIndexOffset === 'function') marker.setZIndexOffset(0);
-        }
-      } else {
-        if (typeof marker.setOpacity === 'function') marker.setOpacity(1.0);
-        if (typeof marker.setZIndexOffset === 'function') marker.setZIndexOffset(0);
-      }
-    };
-
     for (let i = 0; i < allMarkers.length; i++) {
       const marker = allMarkers[i];
       const latLng = (marker as any).featureLatLng;
 
       if (latLng && bounds.contains(latLng)) {
         const passesZoom = currentZoom >= ((marker as any).minZoom ?? 8);
-        const isSelected = !!activePlottedId && (marker as any).plotId === activePlottedId;
+        const isSelected = hasActiveSelection && selectedPlottedIds.has((marker as any).plotId);
 
         if (passesZoom || isSelected) {
-          applyPlottedMarkerVisualState(marker, isSelected, hasMultiple, !!activePlottedId);
+          applyPlottedMarkerVisualState(marker, isSelected, hasMultiple, hasActiveSelection);
 
           nextVisible.add(marker);
           count++;
@@ -3185,9 +3215,9 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
       }
     });
 
-    // Remove apenas os que saíram do viewport (mantendo o selecionado)
+    // Remove apenas os que saíram do viewport (mantendo os selecionados)
     layer.eachLayer((marker: any) => {
-      const isSelected = !!activePlottedId && (marker as any).plotId === activePlottedId;
+      const isSelected = hasActiveSelection && selectedPlottedIds.has((marker as any).plotId);
       if (!nextVisible.has(marker) && !isSelected) {
         layer.removeLayer(marker);
       }
@@ -3198,7 +3228,7 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
       visibleForLegend.push(marker);
     });
     syncPlottedLegend(visibleForLegend);
-  }, [syncPlottedLegend]);
+  }, [syncPlottedLegend, applyPlottedMarkerVisualState]);
 
   // Monitorar busca por coordenada para exibir marcadores temporários com controle de viewport
   useEffect(() => {
@@ -3279,19 +3309,23 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
             bubblingMouseEvents: false
           });
           (marker as any).isCanvasMarker = true;
+          (marker as any).baseFillColor = pinColor;
         } else {
-          const chosenIcon = createCategoryPinIcon(detectedOrigem);
+          const chosenIcon = createCategoryPinIcon(detectedOrigem, false);
           marker = L.marker([lat, lng], { icon: chosenIcon });
+          (marker as any)._lastSelectedIconState = false;
         }
         (marker as any).categoryOrigem = detectedOrigem || 'endereco-padrao';
         (marker as any).featureLatLng = L.latLng(lat, lng);
         (marker as any).minZoom = searchCoordinates.length === 1 ? 1 : minZooms[index];
         (marker as any).plotIndex = index;
-        (marker as any).plotId = `plot-${index}`;
+        (marker as any).plotId = coord.plotId || `plot-${index}`;
 
-        marker.on('click', () => {
+        marker.on('click', (ev: L.LeafletMouseEvent) => {
+          const orig = ev?.originalEvent as MouseEvent | undefined;
+          const multiSelect = Boolean(orig && (orig.ctrlKey || orig.metaKey));
           if (onPlottedPointClickRef.current) {
-            onPlottedPointClickRef.current(index, coord, marker);
+            onPlottedPointClickRef.current(index, coord, marker, { multiSelect });
           }
         });
 
@@ -3307,55 +3341,30 @@ const MapComponentInner: React.FC<MapComponentProps> = ({
     }
   }, [searchCoordinates, updatePlottedViewport]);
 
-  // Destaque visual do marcador plotado selecionado (sem recriar marcadores)
+  // Destaque visual dos marcadores plotados selecionados (suporta seleção única e Ctrl+clique múltiplo)
   useEffect(() => {
-    let activePlottedId: string | null = null;
-    for (let i = selectedFeatures.length - 1; i >= 0; i--) {
-      if (selectedFeatures[i].id && selectedFeatures[i].id.startsWith('plot-')) {
-        activePlottedId = selectedFeatures[i].id;
-        break;
+    const selectedIds = new Set<string>();
+    for (let i = 0; i < selectedFeatures.length; i++) {
+      const id = selectedFeatures[i].id;
+      if (id && id.startsWith('plot-')) {
+        selectedIds.add(id);
       }
     }
 
-    selectedPlottedIdRef.current = activePlottedId;
+    selectedPlottedIdsRef.current = selectedIds;
 
     const allMarkers = allSearchMarkersRef.current;
     if (!allMarkers || allMarkers.length === 0) return;
 
     const hasMultiple = allMarkers.length > 1;
+    const hasActiveSelection = selectedIds.size > 0;
 
     allMarkers.forEach(marker => {
       if (!marker) return;
-      const isSelected = !!activePlottedId && (marker as any).plotId === activePlottedId;
-
-      if ((marker as any).isCanvasMarker && typeof marker.setStyle === 'function') {
-        if (hasMultiple && activePlottedId) {
-          if (isSelected) {
-            marker.setStyle({ radius: 9, weight: 2.5, fillOpacity: 1.0, opacity: 1.0 });
-            if (typeof marker.bringToFront === 'function') marker.bringToFront();
-          } else {
-            marker.setStyle({ radius: 5.5, weight: 1.2, fillOpacity: 0.35, opacity: 0.45 });
-          }
-        } else {
-          marker.setStyle({ radius: 6, weight: 1.5, fillOpacity: 0.92, opacity: 1.0 });
-        }
-        return;
-      }
-
-      if (hasMultiple && activePlottedId) {
-        if (isSelected) {
-          if (typeof marker.setOpacity === 'function') marker.setOpacity(1.0);
-          if (typeof marker.setZIndexOffset === 'function') marker.setZIndexOffset(1000);
-        } else {
-          if (typeof marker.setOpacity === 'function') marker.setOpacity(0.45);
-          if (typeof marker.setZIndexOffset === 'function') marker.setZIndexOffset(0);
-        }
-      } else {
-        if (typeof marker.setOpacity === 'function') marker.setOpacity(1.0);
-        if (typeof marker.setZIndexOffset === 'function') marker.setZIndexOffset(0);
-      }
+      const isSelected = hasActiveSelection && selectedIds.has((marker as any).plotId);
+      applyPlottedMarkerVisualState(marker, isSelected, hasMultiple, hasActiveSelection);
     });
-  }, [selectedFeatures, searchCoordinates]);
+  }, [selectedFeatures, searchCoordinates, applyPlottedMarkerVisualState]);
 
   // Função para aplicar ordem visual de sobreposição das camadas no mapa Leaflet
   const applyMapLayerOrder = (order: string[]) => {

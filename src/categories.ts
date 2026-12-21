@@ -240,19 +240,19 @@ const categoryPinIconCache = new Map<string, L.DivIcon>();
  * utilizando exatamente o mesmo ícone Lucide exibido no menu "Buscar por Tipo" e na Legenda.
  * Usa cache em memória por categoria para evitar chamadas repetidas a renderToStaticMarkup.
  */
-export const createCategoryPinIcon = (origemOrCatId?: string): L.DivIcon => {
+export const createCategoryPinIcon = (origemOrCatId?: string, isSelected: boolean = false): L.DivIcon => {
   const cat = getCategoryConfig(origemOrCatId);
-  const cacheKey = cat ? cat.origem : '__default__';
+  const cacheKey = `${cat ? cat.origem : '__default__'}:${isSelected ? 'selected' : 'normal'}`;
   const cached = categoryPinIconCache.get(cacheKey);
   if (cached) {
     return cached;
   }
 
   let innerSvg = '';
-  let pinColor = '#007AFF'; // Azul padrão
+  let pinColor = isSelected ? '#003CFF' : '#007AFF'; // Azul intenso quando selecionado
 
   if (cat) {
-    pinColor = cat.pinColor;
+    pinColor = isSelected ? '#003CFF' : cat.pinColor;
     const rawLucideSvg = renderToStaticMarkup(
       React.createElement(cat.icon, {
         size: 13,
@@ -267,19 +267,24 @@ export const createCategoryPinIcon = (origemOrCatId?: string): L.DivIcon => {
     innerSvg = '<circle cx="13" cy="12.5" r="4.5" fill="#FFFFFF"/>';
   }
 
+  const width = isSelected ? 32 : 26;
+  const height = isSelected ? 39 : 32;
+  const strokeWidth = isSelected ? '2.2' : '1.5';
+  const shadowStyle = isSelected ? 'filter: drop-shadow(0 0 6px rgba(0, 60, 255, 0.75));' : '';
+
   const icon = L.divIcon({
-    className: 'custom-search-marker-pin',
+    className: isSelected ? 'custom-search-marker-pin custom-search-marker-pin-selected' : 'custom-search-marker-pin',
     html: `
-      <div style="width: 26px; height: 32px; display: flex; align-items: center; justify-content: center; cursor: pointer;">
-        <svg width="26" height="32" viewBox="0 0 26 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <path d="M13 0C5.82 0 0 5.82 0 13C0 21.6 13 32 13 32C13 32 26 21.6 26 13C26 5.82 20.18 0 13 0Z" fill="${pinColor}" stroke="#FFFFFF" stroke-width="1.5"/>
+      <div style="width: ${width}px; height: ${height}px; display: flex; align-items: center; justify-content: center; cursor: pointer; ${shadowStyle}">
+        <svg width="${width}" height="${height}" viewBox="0 0 26 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M13 0C5.82 0 0 5.82 0 13C0 21.6 13 32 13 32C13 32 26 21.6 26 13C26 5.82 20.18 0 13 0Z" fill="${pinColor}" stroke="#FFFFFF" stroke-width="${strokeWidth}"/>
           ${innerSvg}
         </svg>
       </div>
     `,
-    iconSize: [26, 32],
-    iconAnchor: [13, 32],
-    popupAnchor: [0, -30]
+    iconSize: [width, height],
+    iconAnchor: [Math.round(width / 2), height],
+    popupAnchor: [0, -(height - 2)]
   });
 
   categoryPinIconCache.set(cacheKey, icon);

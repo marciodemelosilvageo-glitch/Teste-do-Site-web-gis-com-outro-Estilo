@@ -36,6 +36,7 @@ export interface CnefeBottomBarProps {
   allowedColumns?: Record<string, boolean>;
   hasPlottedMarkers?: boolean;
   searchCoordinates?: Array<{ lat: number; lng: number; rawAddress?: any; label?: string }> | null;
+  selectedPlottedRowKeys?: string[];
   isStage2Open?: boolean;
   isSearchingExternal?: boolean;
   isMobile?: boolean;
@@ -57,6 +58,7 @@ export const CnefeBottomBar: React.FC<CnefeBottomBarProps> = React.memo(({
   allowedColumns,
   hasPlottedMarkers = false,
   searchCoordinates = null,
+  selectedPlottedRowKeys,
   isStage2Open = false,
   isSearchingExternal = false,
   isMobile = false,
@@ -759,6 +761,7 @@ export const CnefeBottomBar: React.FC<CnefeBottomBarProps> = React.memo(({
               allowedColumns={allowedColumns}
               hasPlottedMarkers={hasPlottedMarkers}
               searchCoordinates={searchCoordinates}
+              selectedPlottedRowKeys={selectedPlottedRowKeys}
               isExternalSearching={isSearchingExternal}
               onSearchStateChange={onSearchStateChange}
               onResultsCountChange={handleResultsCountChange}
@@ -1024,6 +1027,7 @@ export const CnefeBottomBar: React.FC<CnefeBottomBarProps> = React.memo(({
             allowedColumns={allowedColumns}
             hasPlottedMarkers={hasPlottedMarkers}
             searchCoordinates={searchCoordinates}
+            selectedPlottedRowKeys={selectedPlottedRowKeys}
             isExternalSearching={isSearchingExternal}
             onSearchStateChange={onSearchStateChange}
             onResultsCountChange={handleResultsCountChange}
