@@ -233,12 +233,20 @@ export const detectCategoryFromData = (row: any, fallbackTermOrOrigem?: string):
   return undefined;
 };
 
+const categoryPinIconCache = new Map<string, L.DivIcon>();
+
 /**
  * Gera o DivIcon SVG padrão do Leaflet para o pino de cada categoria
  * utilizando exatamente o mesmo ícone Lucide exibido no menu "Buscar por Tipo" e na Legenda.
+ * Usa cache em memória por categoria para evitar chamadas repetidas a renderToStaticMarkup.
  */
 export const createCategoryPinIcon = (origemOrCatId?: string): L.DivIcon => {
   const cat = getCategoryConfig(origemOrCatId);
+  const cacheKey = cat ? cat.origem : '__default__';
+  const cached = categoryPinIconCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
 
   let innerSvg = '';
   let pinColor = '#007AFF'; // Azul padrão
@@ -259,7 +267,7 @@ export const createCategoryPinIcon = (origemOrCatId?: string): L.DivIcon => {
     innerSvg = '<circle cx="13" cy="12.5" r="4.5" fill="#FFFFFF"/>';
   }
 
-  return L.divIcon({
+  const icon = L.divIcon({
     className: 'custom-search-marker-pin',
     html: `
       <div style="width: 26px; height: 32px; display: flex; align-items: center; justify-content: center; cursor: pointer;">
@@ -273,5 +281,8 @@ export const createCategoryPinIcon = (origemOrCatId?: string): L.DivIcon => {
     iconAnchor: [13, 32],
     popupAnchor: [0, -30]
   });
+
+  categoryPinIconCache.set(cacheKey, icon);
+  return icon;
 };
 

@@ -3023,7 +3023,7 @@ export default function App() {
     return pointOrigem;
   }, [cnefeExternalResult]);
 
-  const handlePlottedPointClick = (index: number, point: any, marker: any) => {
+  const handlePlottedPointClickImpl = (index: number, point: any, marker: any) => {
     const raw = point.rawAddress || {};
     const estabRaw = raw.estabelecimento || raw.ESTABELECIMENTO || raw['Identificação do estabelecimento'] || '';
     const enderecoRaw = raw.endereco || raw.ENDERECO || point.label || '';
@@ -3068,6 +3068,35 @@ export default function App() {
       setSidebarTab('details');
     }
   };
+  const handlePlottedPointClickRef = useRef(handlePlottedPointClickImpl);
+  handlePlottedPointClickRef.current = handlePlottedPointClickImpl;
+  const handlePlottedPointClick = useCallback((index: number, point: any, marker: any) => {
+    handlePlottedPointClickRef.current(index, point, marker);
+  }, []);
+
+  const handleSearchPolygonAddressesRef = useRef(handleSearchPolygonAddresses);
+  handleSearchPolygonAddressesRef.current = handleSearchPolygonAddresses;
+  const stableHandleSearchPolygonAddresses = useCallback(
+    (feat: { feature?: any; properties?: any; name?: string; title?: string; sourceName?: string; layer?: any }) =>
+      handleSearchPolygonAddressesRef.current(feat),
+    []
+  );
+
+  const handleSearchRef = useRef(handleSearch);
+  handleSearchRef.current = handleSearch;
+  const handleSearchCoordinate = useCallback((coordStr: string) => {
+    setSearchQuery(coordStr);
+    handleSearchRef.current(coordStr);
+  }, []);
+
+  const userRoleRef = useRef(userRole);
+  userRoleRef.current = userRole;
+  const handleMeasureChange = useCallback((latlngs: L.LatLng[] | null) => {
+    setMeasureHistory(latlngs);
+    if (latlngs && latlngs.length >= 2) {
+      logActivity('MEDICAO', `Ferramenta de régua/medição utilizada`, userRoleRef.current, `${latlngs.length} pontos marcados no mapa`);
+    }
+  }, []);
 
   const handlePlotAddress = useCallback((row: any, options?: { multiSelect?: boolean }) => {
     const lat = parseFloat(row.latitude || row.LATITUDE);
@@ -4134,18 +4163,10 @@ export default function App() {
               isDetailsTabOpen={sidebarTab === 'details'}
               onOpenDetailsTab={handleOpenDetailsTab}
               onClearSearchSelectedFeatureId={handleClearSearchSelectedFeatureId}
-              onMeasureChange={(latlngs) => {
-                setMeasureHistory(latlngs);
-                if (latlngs && latlngs.length >= 2) {
-                  logActivity('MEDICAO', `Ferramenta de régua/medição utilizada`, userRole, `${latlngs.length} pontos marcados no mapa`);
-                }
-              }}
+              onMeasureChange={handleMeasureChange}
               measureHistory={measureHistory}
-              onSearchCoordinate={(coordStr) => {
-                setSearchQuery(coordStr);
-                handleSearch(coordStr);
-              }}
-              onSearchPolygonAddresses={handleSearchPolygonAddresses}
+              onSearchCoordinate={handleSearchCoordinate}
+              onSearchPolygonAddresses={stableHandleSearchPolygonAddresses}
               onSaveFavoriteLayers={handleSaveFavoriteLayers}
               onLoadFavoriteLayers={handleLoadFavoriteLayers}
               isAddressSearching={isAddressSearching || isHospitalSearching}
@@ -4397,18 +4418,10 @@ export default function App() {
               isDetailsTabOpen={sidebarTab === 'details'}
               onOpenDetailsTab={handleOpenDetailsTab}
               onClearSearchSelectedFeatureId={handleClearSearchSelectedFeatureId}
-              onMeasureChange={(latlngs) => {
-                setMeasureHistory(latlngs);
-                if (latlngs && latlngs.length >= 2) {
-                  logActivity('MEDICAO', `Ferramenta de régua/medição utilizada`, userRole, `${latlngs.length} pontos marcados no mapa`);
-                }
-              }}
+              onMeasureChange={handleMeasureChange}
               measureHistory={measureHistory}
-              onSearchCoordinate={(coordStr) => {
-                setSearchQuery(coordStr);
-                handleSearch(coordStr);
-              }}
-              onSearchPolygonAddresses={handleSearchPolygonAddresses}
+              onSearchCoordinate={handleSearchCoordinate}
+              onSearchPolygonAddresses={stableHandleSearchPolygonAddresses}
               onSaveFavoriteLayers={handleSaveFavoriteLayers}
               onLoadFavoriteLayers={handleLoadFavoriteLayers}
               isAddressSearching={isAddressSearching || isHospitalSearching}

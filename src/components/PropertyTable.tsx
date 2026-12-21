@@ -33,7 +33,7 @@ const getNumVal = (props: Record<string, any> | undefined, keys: string[]): numb
   return 0;
 };
 
-export const PropertyTable: React.FC<PropertyTableProps> = ({ 
+export const PropertyTable: React.FC<PropertyTableProps> = React.memo(({ 
   selectedFeatures, 
   showToast,
   allowedProperties,
@@ -366,4 +366,5 @@ export const PropertyTable: React.FC<PropertyTableProps> = ({
       </div>
     </div>
   );
-};
+});
+PropertyTable.displayName = 'PropertyTable';
